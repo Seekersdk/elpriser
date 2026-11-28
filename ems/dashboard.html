@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>EMS · Elprisprognose</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="frame bar">
+      <a href="#oversigt" class="brand"><span class="brand-icon" aria-hidden="true">ϟ</span><span>EMS <small>Elprisprognose</small></span></a>
+      <span class="zone">DK1 <span>·</span> Vestdanmark</span>
+    </div>
+  </header>
+  <div class="nav-wrap">
+    <nav class="frame navigation" aria-label="Hovedmenu">
+      <a href="#oversigt">Oversigt</a>
+      <a href="#prognose">7-døgns prognose</a>
+      <a href="#praecision">Præcision</a>
+      <a href="#marked">Markedsanalyse</a>
+      <a href="#system">Systemstatus</a>
+    </nav>
+  </div>
+  <main id="content" class="frame" aria-busy="true"><p class="empty">Henter data…</p></main>
+  <footer class="frame footer"><span>Spotpriser ekskl. tariffer, afgifter og moms</span><span>Europe/Copenhagen · <a href="/docs">REST API</a> · <a href="https://www.energidataservice.dk">Energinet</a></span></footer>
+</body>
+</html>

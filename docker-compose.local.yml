@@ -1,0 +1,4 @@
+services:
+  api:
+    ports:
+      - "127.0.0.1:${EMS_LOCAL_PORT:-8000}:8000"

@@ -1,0 +1,91 @@
+x-app: &app
+  build: .
+  restart: unless-stopped
+  init: true
+  environment: &app-env
+    POSTGRES_HOST: db
+    POSTGRES_DB: ${POSTGRES_DB:-ems}
+    POSTGRES_USER: ${POSTGRES_USER:-ems}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    DASHBOARD_USER: ${DASHBOARD_USER:-ems}
+    DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Set DASHBOARD_PASSWORD}
+    EMS_API_TOKEN: ${EMS_API_TOKEN:-}
+    ARTIFACT_DIR: /models
+    AREAS: ${AREAS:-DK1,DK2,DE,NO2,SE3,SE4}
+    EUR_DKK: ${EUR_DKK:-7.46038}
+    BOOTSTRAP_DAYS: ${BOOTSTRAP_DAYS:-180}
+    TRAINING_DAYS: ${TRAINING_DAYS:-730}
+    MODEL_THREADS: ${MODEL_THREADS:-2}
+    AUTO_TRAIN: ${AUTO_TRAIN:-true}
+    TRAINING_PRICE_PROXY: ${TRAINING_PRICE_PROXY:-true}
+    PRICE_POLL_MINUTES: ${PRICE_POLL_MINUTES:-30}
+    EDS_URL: ${EDS_URL:-https://api.energidataservice.dk/dataset}
+    WEATHER_ENABLED: ${WEATHER_ENABLED:-true}
+    WEATHER_LATITUDE: ${WEATHER_LATITUDE:-56.2}
+    WEATHER_LONGITUDE: ${WEATHER_LONGITUDE:-9.1}
+    WEATHER_DE_NORTH_LATITUDE: ${WEATHER_DE_NORTH_LATITUDE:-53.6}
+    WEATHER_DE_NORTH_LONGITUDE: ${WEATHER_DE_NORTH_LONGITUDE:-9.9}
+    WEATHER_DE_RUHR_LATITUDE: ${WEATHER_DE_RUHR_LATITUDE:-51.45}
+    WEATHER_DE_RUHR_LONGITUDE: ${WEATHER_DE_RUHR_LONGITUDE:-7.01}
+    WEATHER_ARCHIVE_DAYS: ${WEATHER_ARCHIVE_DAYS:-120}
+    WEATHER_MODEL: ${WEATHER_MODEL:-ecmwf_ifs}
+    WEATHER_URL: ${WEATHER_URL:-https://api.open-meteo.com/v1/forecast}
+    WEATHER_ARCHIVE_URL: ${WEATHER_ARCHIVE_URL:-https://single-runs-api.open-meteo.com/v1/forecast}
+    WEATHER_OBSERVATION_URL: ${WEATHER_OBSERVATION_URL:-https://archive-api.open-meteo.com/v1/archive}
+    WEATHER_API_KEY: ${WEATHER_API_KEY:-}
+    SMARD_ENABLED: ${SMARD_ENABLED:-true}
+    ENTSOE_TOKEN: ${ENTSOE_TOKEN:-}
+    GIE_API_KEY: ${GIE_API_KEY:-}
+    LICENSED_MARKET_CSV: ${LICENSED_MARKET_CSV:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_EVENT_MODEL: ${OPENAI_EVENT_MODEL:-gpt-4.1-mini}
+    OPENAI_DAILY_MODEL: ${OPENAI_DAILY_MODEL:-gpt-4.1-mini}
+    EVENT_BUDGET_DAILY: ${EVENT_BUDGET_DAILY:-12}
+    EXTRA_ANALYSIS: ${EXTRA_ANALYSIS:-true}
+    NEWS_FEEDS: ${NEWS_FEEDS:-https://ec.europa.eu/commission/presscorner/api/rss?language=en,https://www.eia.gov/rss/press_rss.xml}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  volumes:
+    - models:/models
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ems}
+      POSTGRES_USER: ${POSTGRES_USER:-ems}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  api:
+    <<: *app
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn ems.api:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log"]
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 20s
+      timeout: 6s
+      retries: 6
+      start_period: 25s
+  worker:
+    <<: *app
+    command: ["sh", "-c", "alembic upgrade head && exec python -m ems.cli worker"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "ems.cli", "worker-health"]
+      interval: 45s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+
+volumes:
+  postgres:
+  models:
