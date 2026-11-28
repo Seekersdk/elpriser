@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from ems.db import jsonable
+from ems.restload import gas_pressure
 from ems.timebase import DAY
 from scripts.compare_combined_signals import FRESH_DAYS, FRESH_START
 from scripts.compare_load_signals import CONTROL_FEATURES, LOAD_DELAY, TEST_DAYS, evaluate
@@ -41,11 +42,6 @@ BLENDS = {name: (model, "recent_baseline") for name, model in (
 def observed_restload(values):
     load, wind, solar = values
     return load - wind - solar
-
-
-def gas_pressure(restload_mw, threshold_mw, gas_eur_mwh):
-    excess_gw = np.maximum(0, restload_mw - threshold_mw) / 1000
-    return excess_gw, excess_gw * gas_eur_mwh
 
 
 def restload_accuracy(samples, measured, separate, direct):

@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     training_days: int = Field(730, ge=90, le=1827)
     model_threads: int = Field(2, ge=1, le=16)
     auto_train: bool = True
+    restload_enabled: bool = True
     training_price_proxy: bool = True
     eds_url: str = "https://api.energidataservice.dk/dataset"
     eds_page_size: int = Field(10000, ge=100, le=100000)

@@ -14,8 +14,9 @@ from ems.baselines import recent_days, recent_prediction
 from ems.config import Settings
 from ems.coupling import charging_regret
 from ems.db import engine_for, jsonable
-from ems.features import PriceBook, SignalBook, feature_row, local_lag
-from ems.germany import GERMANY_FEATURES, germany_row
+from ems.features import PriceBook, SignalBook, feature_row
+from ems.germany import germany_row
+from ems.restload import CONTROL_FEATURES, CONTROL_INDEX, LOAD_DELAY, load_profile
 from ems.sources import HTTP, SMARD_URL, number
 from ems.timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
 from ems.training import metrics
@@ -26,16 +27,10 @@ FIRST_ISSUE = date(2025, 1, 1)
 FOLDS = (date(2026, 1, 19), date(2026, 4, 6), date(2026, 8, 3), date(2026, 10, 15))
 TEST_DAYS = 21
 HORIZON = 168
-LOAD_DELAY = {"DK1": 21 * DAY, "DE": 2 * DAY}
 LOAD_SOURCE = {"DK1": "Energinet ProductionConsumptionSettlement", "DE": "SMARD Netzlast 410"}
 LOAD_FEATURES = ("same_hour_recent_weeks", "recent_week_mean", "change_from_previous_week")
 LOAD_GROUPS = {area: tuple(f"{area}_{name}" for name in LOAD_FEATURES) for area in ("DK1", "DE")}
 LOAD_VARIANTS = {"control": (), "dk1_load": ("DK1",), "de_load": ("DE",), "dk1_and_de_load": ("DK1", "DE")}
-CONTROL_FEATURES = tuple(
-    name for name in GERMANY_FEATURES
-    if name not in {"load_mw", "de_load_forecast_mw", "de_recent_load_mw", "de_industry_output_index"}
-)
-CONTROL_INDEX = tuple(GERMANY_FEATURES.index(name) for name in CONTROL_FEATURES)
 
 
 def download_load(path):
@@ -80,16 +75,6 @@ def recent_load(rows, origin, delay):
               if hour in rows] for week in (0, 1)]
     means = [mean(values) if len(values) >= 144 else np.nan for values in weeks]
     return means[0], means[0] - means[1]
-
-
-def load_profile(rows, origin, target, delay):
-    # The availability estimate is applied to interval end, before looking up a value.
-    same_hour = []
-    for weeks in range(1, 9):
-        hour = local_lag(target, 7 * weeks)
-        if hour + HOUR + delay <= origin and hour in rows:
-            same_hour.append(rows[hour])
-    return mean(same_hour[:4]) if same_hour else np.nan
 
 
 def read_market(book, signals, load, end, *, first_issue=FIRST_ISSUE, folds=FOLDS, last_issue=None):

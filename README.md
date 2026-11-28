@@ -64,10 +64,17 @@ Aktivér Basic Auth til dashboardet. EMS kan sende `Authorization: Bearer <EMS_A
 | `AREAS`, `EDS_URL` | Priszoner som standard DK1, DK2, DE, NO2, SE3, SE4. DK1 hentes altid. |
 | `EUR_DKK` | Konfigureret EUR/DKK for modelpriser eller manglende DKK-felt. Standard 7,46038. Officielle DKK-værdier foretrækkes. |
 | `BOOTSTRAP_DAYS`, `TRAINING_DAYS`, `MODEL_THREADS` | Standard 180, 730 og 2. Træningsvindue og hentet historik er uafhængige. |
+| `RESTLOAD_ENABLED` | Standard true. Arkiverer den medfølgende restlast- og gasmodel parallelt med standardmodellen. |
 | `PRICE_POLL_MINUTES`, `AUTO_TRAIN`, `TRAINING_PRICE_PROXY`, `LOG_LEVEL` | Standard 30, true, true, INFO. |
 | `DATABASE_URL`, `ARTIFACT_DIR` | Til direkte Python-kørsel med ekstern DB og lokal artefaktmappe. Compose bygger DB-adressen fra Postgres-indstillingerne og gemmer artefakter i `/models`. |
 
 Energinet, de to standardfeeds og NVE kræver ingen nøgler. `ALLOW_UNAUTHENTICATED` kan bruges af Python-tests og er med vilje udeladt i Compose. Behandl Basic- og token-adgang som læseadgang til hele informationssystemet.
+
+### Restlast og gas i drift
+
+Efter deploy registrerer workeren **LightGBM · Restlast og gas** som en selvstændig modelversion til sammenligning. Den medfølgende model estimerer forbrug, vind og sol for DK1 og Tyskland med de tre eksisterende vejrprognosepunkter. Den kombinerer den beregnede restlast med THE D+2-gasprisen i EUR/MWh fra Energinet. Produktions- og forbrugsdata kommer fra Energinet og Fraunhofer Energy-Charts. De tre nye kildejobs kører ved opstart og derefter hver sjette time. Ingen ekstra API-nøgler er påkrævet.
+
+Kontrollér `restload-model`, `restload-the`, `restload-de` og `restload-dk1` under **Systemstatus**. Vælg modellen i **7-døgns prognose** eller **Prognosepræcision**. Når modellen er registreret, arkiveres hvert run med samme udstedelse som de øvrige modeller. Evaluatoren scorer modellens egne prognosepunkter, når officielle priser kommer. Timer uden den nødvendige prisreference, vejr eller en tilstrækkelig aktuel gaspris markeres som manglende. Modellen har endnu ingen kalibrerede usikkerhedsbånd. De historiske forsøg nedenfor brugte antagne offentliggørelsestider for nogle kilder. Den løbende sammenligning bruger data, workeren faktisk havde ved udstedelsen.
 
 ## Historik og drift
 

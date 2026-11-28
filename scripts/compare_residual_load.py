@@ -1,7 +1,6 @@
 """Cross-fit predicted electricity demand, wind and solar before predicting prices."""
 
 from argparse import ArgumentParser
-from bisect import bisect_right
 from collections import defaultdict
 from datetime import UTC, date, datetime, time
 import json
@@ -13,9 +12,10 @@ import numpy as np
 from ems.config import Settings
 from ems.db import engine_for, jsonable
 from ems.features import PriceBook, SignalBook
-from ems.market_calendar import CALENDAR_FEATURES
-from ems.sources import HTTP, number
-from ems.timebase import COPENHAGEN, DAY, HOUR, floor_hour, local_midnight, utc, utcnow
+from ems.restload import AREA_COLUMNS, AREAS, GAS_FEATURES, gas_at
+from ems.restload_sources import EDS_COLUMNS, GERMAN_POWER, dk1_hourly, gas_series, german_hourly
+from ems.sources import HTTP
+from ems.timebase import COPENHAGEN, DAY, HOUR, local_midnight, utc, utcnow
 from scripts.compare_load_signals import CONTROL_FEATURES, HORIZON, LOAD_DELAY, TEST_DAYS, evaluate, load_profile, read_market
 from scripts.compare_no2_hydro_export import read_json
 from scripts.compare_no2_price_signals import GROUPS as CABLE_GROUPS, capacity_at, capacity_versions
@@ -28,25 +28,11 @@ REFIT_DAYS = 28
 STAGE_PARAMS = dict(objective="regression_l1", learning_rate=.07, num_leaves=24, min_data_in_leaf=65,
                     num_threads=2, seed=17, deterministic=True, force_col_wise=True, verbosity=-1)
 LOW_IMPORT_CAPACITY_MW = 1000
-GAS_DAY_DELAY = 2 * DAY
-GAS_FEATURES = ("the_gas_price_eur_mwh", "the_gas_change_7d_eur_mwh")
 COMPONENTS = ("load_mw", "wind_mw", "solar_mw")
-AREAS = ("DK1", "DE")
-EDS_COLUMNS = (
-    "GrossConsumptionMWh", "OnshoreWindLt50kW_MWh", "OnshoreWindGe50kW_MWh",
-    "OffshoreWindLt100MW_MWh", "OffshoreWindGe100MW_MWh",
-    "SolarPowerLt10kW_MWh", "SolarPowerGe10Lt40kW_MWh", "SolarPowerGe40kW_MWh", "SolarPowerSelfConMWh",
-)
 GROUPS = {"dk1": ("dk1_predicted_residual_load_mw",), "de": ("de_predicted_residual_load_mw",),
           "capacity": CABLE_GROUPS["capacity"]}
 VARIANTS = {"control": (), "dk1_restload": ("dk1",), "de_restload": ("de",),
             "both_restloads": ("dk1", "de"), "restloads_and_capacity": ("dk1", "de", "capacity")}
-COMMON = {"hour", "weekday", "month", "is_weekend", "lead", *CALENDAR_FEATURES}
-AREA_COLUMNS = {
-    area: tuple(i for i, name in enumerate(CONTROL_FEATURES) if
-                name in COMMON or name.startswith(prefixes))
-    for area, prefixes in (("DK1", ("dk1_",)), ("DE", ("de_north_", "de_ruhr_")))
-}
 
 
 def download_dk1(http, end):
@@ -54,30 +40,7 @@ def download_dk1(http, end):
         "start": LABEL_START.isoformat(), "end": end.isoformat(), "limit": 0,
         "filter": json.dumps({"PriceArea": ["DK1"]}), "columns": ",".join(("HourUTC", *EDS_COLUMNS)),
     }).json()
-    result = {}
-    for row in payload["records"]:
-        parts = [number(row[column]) for column in EDS_COLUMNS]
-        if all(value is not None for value in parts):
-            # Each row covers one hour, so MWh over that hour is numerically equal to average MW.
-            hour = utc(row["HourUTC"], assume_utc=True)
-            result[hour.isoformat()] = (parts[0], sum(parts[1:5]), sum(parts[5:]))
-    return result
-
-
-def german_hourly(payload):
-    step = payload["interval_minutes"]
-    if payload["unit"] != "MW" or step not in (15, 30, 60):
-        raise ValueError("Unexpected units or resolution in Energy-Charts")
-    by_hour = defaultdict(dict)
-    for row in payload["data"]:
-        valid = utc(row["timestamp"])
-        values = row["values"]
-        load, onshore, offshore, solar = map(number, (values["load"], values["wind_onshore"],
-                                                      values["wind_offshore"], values["solar"]))
-        if all(value is not None for value in (load, onshore, offshore, solar)):
-            by_hour[floor_hour(valid)][valid] = (load, onshore + offshore, solar)
-    return {hour.isoformat(): np.mean(tuple(intervals.values()), axis=0).tolist()
-            for hour, intervals in by_hour.items() if len(intervals) == 60 // step}
+    return dk1_hourly(payload)
 
 
 def download(path):
@@ -85,7 +48,7 @@ def download(path):
     with HTTP() as http:
         dk1 = download_dk1(http, last_day)
         print(f"DK1: {len(dk1)} complete observed hours", flush=True)
-        payload = http.get("https://api.energy-charts.info/v2/public_power",
+        payload = http.get(GERMAN_POWER,
                            params={"country": "de", "start": LABEL_START.isoformat(),
                                    "end": last_day.isoformat()}).json()
         de = german_hourly(payload)
@@ -100,30 +63,6 @@ def residual_load(components):
     return components[..., 0] - components[..., 1] - components[..., 2]
 
 
-def gas_series(records):
-    prices = {}
-    for row in records:
-        value = number(row.get("THEPriceDKK_kWh"))
-        rate = number(row.get("ExchangeRateEUR_DKK"))
-        if value is None or rate is None or rate <= 0:
-            continue
-        gas_day = date.fromisoformat(row["GasDay"][:10])
-        # Energinet quotes DKK per 100 EUR and energy prices per kWh.
-        prices[gas_day] = value * 100_000 / rate
-    return prices
-
-
-def gas_at(origin, prices, days):
-    latest_allowed = origin.astimezone(COPENHAGEN).date() - GAS_DAY_DELAY
-    i = bisect_right(days, latest_allowed) - 1
-    if i < 0 or latest_allowed - days[i] > 3 * DAY:
-        return np.nan, np.nan
-    comparison_day = days[i] - 7 * DAY
-    previous = bisect_right(days, comparison_day) - 1
-    change = prices[days[i]] - prices[days[previous]] if previous >= 0 and comparison_day - days[previous] <= 3 * DAY else np.nan
-    return prices[days[i]], change
-
-
 def component_labels(samples, observations, cutoff, delay):
     return [index for index, (_, target, row, _, supported) in enumerate(samples)
             if supported and row[0] < cutoff and target + HOUR + delay <= cutoff and target in observations]
@@ -133,8 +72,7 @@ def crossfit_components(samples, area, observed):
     return crossfit_targets(samples, area, observed, clip_nonnegative=True)
 
 
-def crossfit_targets(samples, area, observed, *, clip_nonnegative=False):
-    """Every price feature comes from a model fitted before its simulated issue."""
+def component_inputs(samples, area, observed):
     delay = LOAD_DELAY[area]
     columns = AREA_COLUMNS[area]
     target_count = len(next(iter(observed.values())))
@@ -142,6 +80,20 @@ def crossfit_targets(samples, area, observed, *, clip_nonnegative=False):
     bases = np.asarray([[load_profile(values, row[0], target, delay) for values in lagged]
                         for _, target, row, _, _ in samples], dtype=float)
     weather = np.asarray([[row[2][index] for index in columns] for _, _, row, _, _ in samples], dtype=float)
+    return [np.column_stack((weather, bases[:, index])) for index in range(target_count)], bases
+
+
+def fit_components(samples, observed, matrices, fit):
+    labels = np.asarray([observed[samples[i][1]] for i in fit])
+    return [lgb.train(STAGE_PARAMS, lgb.Dataset(matrix[fit], label=labels[:, index]), num_boost_round=160)
+            for index, matrix in enumerate(matrices)]
+
+
+def crossfit_targets(samples, area, observed, *, clip_nonnegative=False):
+    """Every price feature comes from a model fitted before its simulated issue."""
+    delay = LOAD_DELAY[area]
+    matrices, bases = component_inputs(samples, area, observed)
+    target_count = len(matrices)
     estimates = np.full((len(samples), target_count), np.nan)
     training_counts = {}
     refit_day = FIRST_STAGE
@@ -151,10 +103,7 @@ def crossfit_targets(samples, area, observed, *, clip_nonnegative=False):
         predict = [i for i, (day, _, _, _, supported) in enumerate(samples)
                    if supported and refit_day <= day < refit_day + REFIT_DAYS * DAY]
         if predict and len({samples[i][1].date() for i in fit}) >= 14:
-            labels = np.asarray([observed[samples[i][1]] for i in fit])
-            for index in range(target_count):
-                matrix = np.column_stack((weather, bases[:, index]))
-                model = lgb.train(STAGE_PARAMS, lgb.Dataset(matrix[fit], label=labels[:, index]), num_boost_round=160)
+            for index, (model, matrix) in enumerate(zip(fit_components(samples, observed, matrices, fit), matrices, strict=True)):
                 prediction = model.predict(matrix[predict], num_threads=2)
                 estimates[predict, index] = np.maximum(0, prediction) if clip_nonnegative else prediction
             training_counts[refit_day.isoformat()] = len(fit)

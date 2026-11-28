@@ -11,7 +11,7 @@ const fmt = value => value == null ? "—" : dk.format(value);
 const when = value => value ? stamp.format(new Date(value)) : "—";
 const day = value => value ? dayFmt.format(new Date(value + "T12:00:00Z")) : "—";
 const pct = value => value == null ? "—" : fmt(value * 100) + " %";
-const modelName = value => ({ baseline: "Baseline", "baseline-recent": "Baseline med nyere prisprofil", lightgbm: "LightGBM", "lightgbm-news": "LightGBM + nyheder", "lightgbm-de-weather": "LightGBM · Vejr og Tyskland", "lightgbm-de-coupled": "LightGBM · DE-LU → DK1" })[value] || value || "—";
+const modelName = value => ({ baseline: "Baseline", "baseline-recent": "Baseline med nyere prisprofil", lightgbm: "LightGBM", "lightgbm-news": "LightGBM + nyheder", "lightgbm-de-weather": "LightGBM · Vejr og Tyskland", "lightgbm-de-coupled": "LightGBM · DE-LU → DK1", "lightgbm-restload-gas": "LightGBM · Restlast og gas" })[value] || value || "—";
 const levelName = value => ({ cheap: "Billig", normal: "Normal", expensive: "Dyr", very_expensive: "Meget dyr" })[value] || "—";
 const stateName = value => ({
   ok: "Opdateret", disabled: "Fravalgt", online: "Worker online", offline: "Worker offline",

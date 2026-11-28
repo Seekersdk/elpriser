@@ -9,6 +9,8 @@ from .forecast import generate
 from .features import PriceBook
 from .germany import GERMANY_MODEL
 from .intelligence import analyze_market, collect_feed
+from .restload import register_model as register_restload_model
+from .restload_sources import dk1_components, gas_signals, german_components
 from .schema import jobs, models, runs, state
 from .sources import (HTTP, backfill_weather, entsoe_load, gas_storage, german_grid_load, german_industry,
                       grid_forecasts, grid_settlement, import_prices, licensed_indicators, persist_signals,
@@ -215,6 +217,13 @@ def forecast_job(engine, cfg):
     return attempt(engine, "forecast", lambda: generate(engine, cfg))
 
 
+def restload_jobs(engine, cfg):
+    attempt(engine, "restload-model", lambda: register_restload_model(engine, cfg))
+    source_job(engine, "restload-the", lambda http: gas_signals(http, cfg))
+    source_job(engine, "restload-de", german_components)
+    source_job(engine, "restload-dk1", lambda http: dk1_components(http, cfg))
+
+
 def cycle(engine, cfg, *, startup=False):
     with lock(engine, "cycle") as held:
         if not held:
@@ -226,6 +235,9 @@ def cycle(engine, cfg, *, startup=False):
         forecast = forecast_job(engine, cfg)
         attempt(engine, "evaluation", lambda: score_pending(engine))
         if startup:
+            if cfg.restload_enabled:
+                restload_jobs(engine, cfg)
+                forecast = forecast_job(engine, cfg)
             with engine.connect() as conn:
                 recent_training = last_attempt(conn, "training")
             if cfg.auto_train and (not recent_training or recent_training["state"] != "ok"):
@@ -259,6 +271,8 @@ def serve_worker(engine, cfg):
     scheduler.add_job(lambda: german_load_jobs(engine, cfg), "interval", hours=3, id="german_load",
                       next_run_time=now + HOUR / 60)
     scheduler.add_job(lambda: grid_job(engine, cfg), "interval", hours=2, id="grid")
+    if cfg.restload_enabled:
+        scheduler.add_job(lambda: restload_jobs(engine, cfg), "interval", hours=6, id="restload_inputs")
     scheduler.add_job(lambda: ancillary_jobs(engine, cfg), "cron", hour=10, minute=10, id="ancillary",
                       next_run_time=now + 10 * HOUR / 60)
     scheduler.add_job(lambda: market_feeds(engine, cfg), "interval", hours=1, id="intelligence",

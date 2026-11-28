@@ -17,6 +17,7 @@ from .germany import (
 )
 from .intelligence import load_news, news_as_of, score_news
 from .market_calendar import CALENDAR_VERSION
+from .restload import RESTLOAD_MODEL, load_inputs as load_restload_inputs, predict as restload_predict
 from .schema import models, points, promotions, runs
 from .sources import WEATHER_AREAS
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_hours, utcnow
@@ -183,11 +184,14 @@ def generate(engine, cfg, *, origin=None):
                                         parameters={"method": "four_week_same_local_hour_median"},
                                         evaluation={})])
         active, selected = select_models(conn, bool(cfg.openai_api_key.get_secret_value()), origin)
+        if not cfg.restload_enabled:
+            active = [row for row in active if row["model_id"] != RESTLOAD_MODEL]
         if selected == BASELINE and not any(r["version"] == BASELINE for r in active):
             active.append(conn.execute(select(models).where(models.c.version == BASELINE)).mappings().one())
         book = PriceBook.load(conn, start - 3 * 365 * DAY, start + 3 * DAY, origin,
                               cfg.area_list, neighbor_start=start - 35 * DAY)
         sb = SignalBook.load(conn, start - 30 * DAY, start + 10 * DAY, origin)
+        restload_inputs = load_restload_inputs(conn, origin) if any(row["model_id"] == RESTLOAD_MODEL for row in active) else None
         news = load_news(conn, origin - 7 * DAY, origin) if cfg.openai_api_key.get_secret_value() else []
 
     official = {time: price for time in hours_between(start, start + 3 * DAY)
@@ -202,7 +206,7 @@ def generate(engine, cfg, *, origin=None):
     targets = list(hours_between(start, end))
     rows = [feature_row(book, sb, origin, target, track=True) for target in targets]
     germany_rows = germany_forecast_rows(book, sb, origin, targets, cfg.weather_enabled) if any(
-        version["model_id"] in (GERMANY_MODEL, COUPLED_MODEL) for version in active
+        version["model_id"] in (GERMANY_MODEL, COUPLED_MODEL, RESTLOAD_MODEL) for version in active
     ) else []
     de_samples = [german_sample(book, origin, target, row[0], track=True)
                   for target, row in zip(targets, germany_rows, strict=True)] if any(
@@ -216,9 +220,10 @@ def generate(engine, cfg, *, origin=None):
     requests, unavailable = [], []
     for version in active:
         kind = version["model_id"]
-        uses_weather = kind in (GERMANY_MODEL, COUPLED_MODEL)
+        uses_weather = kind in (GERMANY_MODEL, COUPLED_MODEL, RESTLOAD_MODEL)
         model_rows = germany_rows if uses_weather else rows
         de_quotes = [None] * len(targets)
+        restload_points = [None] * len(targets)
         uses_price_baseline = kind in ("baseline", RECENT_BASELINE)
         if kind == RECENT_BASELINE:
             recent = [recent_prediction(recent_profile, value, origin, target, track=True)
@@ -245,6 +250,11 @@ def generate(engine, cfg, *, origin=None):
                 fallback = germany_prediction(previous, values, estimates, supported, cfg.model_threads)
                 predictions = coupled_prediction(booster, values, estimates, supported, de_quotes, fallback,
                                                   cfg.model_threads)
+            elif kind == RESTLOAD_MODEL:
+                model_features = booster.feature_name()
+                restload_points = restload_predict(artifact, booster, origin, anchor, targets, model_rows,
+                                                   restload_inputs, cfg.model_threads)
+                predictions = [point.prediction for point in restload_points]
             else:
                 predictions = model_prediction(booster, kind, [v[0] for v in rows], estimates,
                                                cfg.model_threads, [n[0] for n in news_data])
@@ -257,8 +267,8 @@ def generate(engine, cfg, *, origin=None):
             predictions = model_prediction(None, kind, [], estimates, cfg.model_threads)
         forecast_id = str(uuid4())
         pending = []
-        for target, prediction, (_, baseline, provenance, diagnostics), (_, event_ids), days, de_quote in zip(
-            targets, predictions, model_rows, news_data, reference_days, de_quotes, strict=True
+        for target, prediction, (_, baseline, provenance, diagnostics), (_, event_ids), days, de_quote, restload in zip(
+            targets, predictions, model_rows, news_data, reference_days, de_quotes, restload_points, strict=True
         ):
             lead = int((target - start) / HOUR)
             after = int((target - anchor) / HOUR)
@@ -268,6 +278,13 @@ def generate(engine, cfg, *, origin=None):
             quality = {**diagnostics}
             if uses_weather:
                 quality["missing_features"] = [name for name in quality["missing_features"] if name in model_features]
+            if restload is not None:
+                quality["missing_features"].extend(restload.missing)
+                quality.update(restload_model_applied=bool(np.isfinite(prediction)), dk1_restload_mw=restload.dk1_mw,
+                               de_restload_mw=restload.de_mw, the_gas_eur_mwh=restload.the_eur_mwh)
+                if restload.input_ids:
+                    input_ids["restload_signals"] = list(restload.input_ids)
+                    input_ids["signals"] = sorted(set(input_ids["signals"]) | set(restload.input_ids))
             if uses_price_baseline:
                 input_ids = {"prices": provenance["baseline_prices"], "signals": []}
                 quality = {"missing_features": [] if baseline is not None else ["similar_price"],
