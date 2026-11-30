@@ -65,6 +65,23 @@ class ForecastComparisonResponse(BaseModel):
     series: list[ComparisonSeries]
 
 
+class ForecastCurvePoint(BaseModel):
+    start: datetime
+    eur_mwh: float
+
+
+class ForecastCurve(BaseModel):
+    forecast_id: str
+    model_id: str
+    model_version: str
+    points: list[ForecastCurvePoint]
+
+
+class ForecastCurvesResponse(BaseModel):
+    cycle_id: str
+    series: list[ForecastCurve]
+
+
 class BatteryWindow(BaseModel):
     start: datetime
     end: datetime

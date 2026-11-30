@@ -55,6 +55,16 @@ p { line-height: 1.6; }
 .legend .pred::before { border-color: var(--blue); border-top-style: dashed; }
 .legend .band::before { border-color: #7184c7; }
 .legend .other::before { border-color: #f4bc86; border-top-style: dotted; }
+.model-choices { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
+.model-choices legend { padding: 0; margin-bottom: 7px; color: var(--muted); font-size: 13px; }
+.model-options { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.model-option { display: flex; align-items: center; gap: 7px; min-height: 36px; border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; cursor: pointer; }
+.model-option:has(input:checked) { background: #223044; color: #ecf0f8; }
+.model-option:has(input:disabled) { cursor: default; }
+.model-option input { margin: 0; padding: 0; min-height: 0; width: 15px; height: 15px; flex: none; accent-color: var(--blue); }
+.model-swatch { flex: 0 0 15px; border-top: 3px dashed var(--blue); }
+.model-options button { min-height: 36px; padding-block: 5px; }
+.model-readout { display: flex; flex-wrap: wrap; gap: 3px 14px; }
 .chart { position: relative; min-width: 0; margin-top: 2px; }
 canvas { display: block; width: 100%; height: 320px; touch-action: pan-y; }
 canvas:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }

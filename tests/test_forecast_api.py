@@ -161,6 +161,16 @@ def test_recent_price_challenger_is_archived_without_replacing_baseline(db, cfg)
     assert point["quality"]["recent_price_profile_applied"]
     assert all(recent["inputs"]["recent_price_days"][day] for day in point["input_ids"]["recent_price_days"])
 
+    generate(db, cfg, origin=origin + HOUR)
+    graph = client.get("/api/v1/forecast/series", params={"forecast_id": plain["id"]}).json()
+    assert graph["cycle_id"] == plain["cycle_id"]
+    assert {row["forecast_id"] for row in graph["series"]} == {plain["id"], recent["id"]}
+    recent_curve = next(row for row in graph["series"] if row["model_id"] == RECENT_BASELINE)
+    assert recent_curve["points"][0] == {"start": point["start"], "eur_mwh": point["eur_mwh"]}
+    for curve in graph["series"]:
+        assert all(issue < utc(row["start"]) < issue + 168 * HOUR for row in curve["points"])
+    assert client.get("/api/v1/forecast/series", params={"forecast_id": "missing"}).status_code == 404
+
 
 def test_error_coverage_and_pinball():
     result = aggregate([

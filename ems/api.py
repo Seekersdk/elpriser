@@ -11,8 +11,8 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from .api_models import (
-    AccuracyResponse, BatteryResponse, EventsResponse, ForecastComparisonResponse, HealthResponse, HistoryResponse,
-    IndicatorsResponse, IntelligenceResponse, ModelsResponse,
+    AccuracyResponse, BatteryResponse, EventsResponse, ForecastComparisonResponse, ForecastCurvesResponse,
+    HealthResponse, HistoryResponse, IndicatorsResponse, IntelligenceResponse, ModelsResponse,
 )
 from .battery import battery_report
 from .config import settings
@@ -224,6 +224,33 @@ def create_app(config=None, engine=None):
             rows = conn.execute(select(points).where(points.c.forecast_id == run["id"], points.c.start < end)
                                 .order_by(points.c.start)).mappings()
             return jsonable({**run, "end": end, "points": [point_payload(row, run["inputs"]["eur_dkk"]) for row in rows]})
+
+    @app.get("/api/v1/forecast/series", dependencies=auth, response_model=ForecastCurvesResponse)
+    def forecast_series(forecast_id: Annotated[str, Query(min_length=1, max_length=36)]):
+        """Return one price curve per model from the reference forecast's cycle for its first 168 hours."""
+        with db.connect() as conn:
+            reference = conn.execute(select(runs).where(runs.c.id == forecast_id)).mappings().first()
+            if reference is None:
+                raise HTTPException(404, "Forecast unavailable")
+            candidates = conn.execute(select(
+                runs.c.id, runs.c.model_version, models.c.model_id,
+            ).join(models, models.c.version == runs.c.model_version).where(
+                runs.c.area == reference["area"], runs.c.created_at == reference["created_at"],
+                runs.c.cycle_id == reference["cycle_id"],
+            ).order_by(runs.c.is_champion.desc(), models.c.created_at.desc(), runs.c.model_version.desc())).mappings()
+            by_model = {}
+            for row in candidates:
+                by_model.setdefault(row["model_id"], dict(forecast_id=row["id"], model_id=row["model_id"],
+                                                          model_version=row["model_version"], points=[]))
+            curves = {row["forecast_id"]: row for row in by_model.values()}
+            end = utc(reference["start"], assume_utc=True) + 168 * HOUR
+            query = select(points.c.forecast_id, points.c.start, points.c.eur_mwh).where(
+                points.c.forecast_id.in_(curves), points.c.status == "predicted", points.c.eur_mwh.is_not(None),
+                points.c.start >= reference["start"], points.c.start < end,
+            ).order_by(points.c.start)
+            for row in conn.execute(query).mappings():
+                curves[row["forecast_id"]]["points"].append(dict(start=row["start"], eur_mwh=row["eur_mwh"]))
+        return jsonable({"cycle_id": reference["cycle_id"], "series": list(by_model.values())})
 
     @app.get("/api/v1/forecast/comparison", dependencies=auth, response_model=ForecastComparisonResponse)
     def forecast_comparison(day: Annotated[date, Query(alias="date", description="Date in Europe/Copenhagen")],

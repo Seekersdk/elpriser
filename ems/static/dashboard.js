@@ -96,30 +96,91 @@ function list(values) {
   return node;
 }
 
-function chart(run, comparison, hours) {
+function chart(run, comparisons, hours, toggles) {
   const plot = el("div", null, "chart");
   const canvas = el("canvas");
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "Prisgraf, EUR pr. MWh. Brug piletasterne til at læse timeværdier.");
   const readout = el("p", "Peg på grafen eller brug piletasterne for at se timeprisen.", "chart-readout");
   readout.setAttribute("aria-live", "polite");
-  plot.append(canvas, readout);
   const data = run.points.slice(0, hours || run.points.length);
-  const comparisons = new Map((comparison?.points || []).map(row => [row.start, row.eur_mwh]));
-  const values = data.flatMap(row => [row.eur_mwh, row.p10, row.p90, comparisons.get(row.start)]).filter(v => v != null);
-  if (!values.length) return empty("Der er endnu ingen priser i prognosearkivet.");
+  const style = { official: "#6ee4bf", predicted: "#a1baff", grid: "#344356", text: "#b0bed1" };
+  const colors = ["#ffe18d", "#ffa9ca", "#d2b5fd", "#ffa67b", "#91e0ef", "#c4db85"];
+  const dashes = [[9, 3], [3, 3], [10, 3, 2, 3], [2, 4], [12, 4], [6, 2, 2, 2]];
+  const primary = {
+    label: modelName(run.model_id), color: style.predicted, dash: [6, 2], visible: true,
+    price: row => row.status === "predicted" ? row.eur_mwh : null,
+  };
+  const official = { label: "Officiel spotpris", color: style.official, dash: [], visible: true,
+    price: row => row.status === "official" ? row.eur_mwh : null };
+  const forecastLines = [primary, ...comparisons.map((model, i) => {
+    const prices = new Map(model.points.filter(row => row.status == null || row.status === "predicted")
+      .map(row => [row.start, row.eur_mwh]));
+    return {
+      label: modelName(model.model_id), color: toggles ? colors[i % colors.length] : "#f4bc86",
+      dash: toggles ? dashes[i % dashes.length] : [2, 4], visible: true,
+      price: row => row.status === "official" ? null : prices.get(row.start),
+    };
+  })];
+  if (!data.length) return empty("Der er endnu ingen timer i prognosearkivet.");
+  if (toggles) {
+    const choices = el("fieldset", null, "model-choices");
+    choices.append(el("legend", "Vis prognosemodeller"));
+    const options = el("div", null, "model-options");
+    const inputs = [];
+    for (const series of forecastLines) {
+      const available = data.some(row => series.price(row) != null);
+      const label = el("label", null, "model-option");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = available;
+      checkbox.disabled = !available;
+      series.visible = available;
+      const swatch = el("span", null, "model-swatch");
+      swatch.setAttribute("aria-hidden", "true");
+      swatch.style.borderColor = series.color;
+      label.append(checkbox, swatch, document.createTextNode(series.label + (available ? "" : " · mangler prognose")));
+      options.append(label);
+      if (available) inputs.push({ checkbox, series });
+      checkbox.addEventListener("change", () => {
+        series.visible = checkbox.checked;
+        refresh();
+      });
+    }
+    const all = el("button");
+    all.type = "button";
+    function refresh() {
+      all.textContent = inputs.every(({ checkbox }) => checkbox.checked) ? "Skjul alle modeller" : "Vis alle modeller";
+      if (index != null) choose(index);
+      else draw();
+    }
+    all.addEventListener("click", () => {
+      const checked = inputs.some(({ checkbox }) => !checkbox.checked);
+      for (const { checkbox, series } of inputs) {
+        checkbox.checked = checked;
+        series.visible = checked;
+      }
+      refresh();
+    });
+    all.textContent = "Skjul alle modeller";
+    if (inputs.length > 1) options.append(all);
+    choices.append(options);
+    plot.append(choices);
+  }
+  plot.append(canvas, readout);
   let index = null;
   const ctx = canvas.getContext("2d");
-  const style = { official: "#6ee4bf", predicted: "#a1baff", grid: "#344356", text: "#b0bed1" };
-  const min = Math.min(0, ...values);
-  const max = Math.max(30, ...values);
-  const range = max - min;
-  const floor = min - range * .07;
-  const ceiling = max + range * .08;
   let dimensions;
 
   function draw() {
     if (!canvas.isConnected) return;
+    const shown = [official, ...forecastLines.filter(series => series.visible)];
+    const values = shown.flatMap(series => data.map(series.price)).filter(value => value != null);
+    if (primary.visible) {
+      for (const row of data) if (row.p10 != null && row.p90 != null) values.push(row.p10, row.p90);
+    }
+    const min = Math.min(0, ...values), max = Math.max(30, ...values);
+    const range = max - min, floor = min - range * .07, ceiling = max + range * .08;
     const { width, height } = canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(width * dpr);
@@ -180,8 +241,10 @@ function chart(run, comparison, hours) {
       }
       band = [];
     }
-    data.forEach((row, i) => row.p10 == null || row.p90 == null ? fillBand() : band.push({ row, i }));
-    fillBand();
+    if (primary.visible) {
+      data.forEach((row, i) => row.p10 == null || row.p90 == null ? fillBand() : band.push({ row, i }));
+      fillBand();
+    }
 
     function line(field, color, dash) {
       ctx.beginPath();
@@ -198,9 +261,7 @@ function chart(run, comparison, hours) {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    line(row => row.status === "official" ? row.eur_mwh : null, style.official, []);
-    line(row => row.status === "predicted" ? row.eur_mwh : null, style.predicted, [6, 2]);
-    if (comparison) line(row => row.status !== "official" ? comparisons.get(row.start) : null, "#f4bc86", [2, 4]);
+    for (const series of [...shown].reverse()) line(series.price, series.color, series.dash);
     if (index != null) {
       const selected = data[index];
       const px = x(index);
@@ -209,10 +270,12 @@ function chart(run, comparison, hours) {
       ctx.moveTo(px, top);
       ctx.lineTo(px, bottom);
       ctx.stroke();
-      if (selected.eur_mwh != null) {
-        ctx.fillStyle = style[selected.status];
+      for (const series of shown) {
+        const price = series.price(selected);
+        if (price == null) continue;
+        ctx.fillStyle = series.color;
         ctx.beginPath();
-        ctx.arc(px, y(selected.eur_mwh), 4, 0, 2 * Math.PI);
+        ctx.arc(px, y(price), 4, 0, 2 * Math.PI);
         ctx.fill();
       }
     }
@@ -220,6 +283,19 @@ function chart(run, comparison, hours) {
   function choose(i) {
     index = Math.max(0, Math.min(data.length - 1, i));
     const row = data[index];
+    if (toggles) {
+      readout.replaceChildren(el("strong", when(row.start)));
+      const selected = row.status === "official" ? [official] : forecastLines.filter(series => series.visible);
+      const labels = el("div", null, "model-readout");
+      for (const series of selected) {
+        const price = series.price(row);
+        labels.append(el("span", series.label + " · " + (price == null ? "Mangler pris" : fmt(price) + " EUR/MWh")));
+      }
+      if (!selected.length) labels.append(el("span", "Ingen prognosekurver valgt"));
+      readout.append(labels);
+      draw();
+      return;
+    }
     const price = el("strong", row.eur_mwh == null ? "Mangler pris" : fmt(row.eur_mwh) + " EUR/MWh");
     readout.replaceChildren(document.createTextNode(when(row.start) + " · "), price);
     const kind = row.status === "official" ? "Officiel" : row.status === "predicted" ? "Prognose" : "Mangler data";
@@ -243,18 +319,21 @@ function chart(run, comparison, hours) {
   requestAnimationFrame(draw);
   return plot;
 }
-function chartPanel(run, alternate, firstWeek) {
+function chartPanel(run, { alternate, overviewModels = null } = {}) {
   const section = panel("DK1-spotpris");
   if (!run) {
     section.append(empty("Prognosen vises efter workerens første kørsel."));
     return section;
   }
+  const firstWeek = overviewModels != null;
+  const comparisons = overviewModels ?? (alternate ? [alternate] : []);
   const legend = el("div", null, "legend");
-  legend.append(el("span", "Officiel"), el("span", "Prognose", "pred"));
-  if (run.points.some(row => row.p10 != null)) legend.append(el("span", "P10–P90", "band"));
-  if (alternate) legend.append(el("span", modelName(alternate.model_id), "other"));
+  legend.append(el("span", "Officiel spotpris"));
+  if (!firstWeek) legend.append(el("span", "Prognose", "pred"));
+  if (run.points.some(row => row.p10 != null)) legend.append(el("span", firstWeek ? "P10–P90 for " + modelName(run.model_id) : "P10–P90", "band"));
+  if (!firstWeek && alternate) legend.append(el("span", modelName(alternate.model_id), "other"));
   section.firstChild.append(legend);
-  section.append(chart(run, alternate, firstWeek ? 168 : null));
+  section.append(chart(run, comparisons, firstWeek ? 168 : null, firstWeek));
   return section;
 }
 
@@ -504,6 +583,9 @@ async function overview() {
   const [run, prices, status] = await Promise.all([
     api("forecast", {}, true), api("prices/actual"), api("health"),
   ]);
+  const curves = run ? await api("forecast/series", { forecast_id: run.id }, true).catch(() => null) : null;
+  const graph = chartPanel(run, { overviewModels: curves?.series.filter(row => row.model_id !== run.model_id) || [] });
+  if (run && !curves) graph.append(meta("De øvrige modelkurver er midlertidigt utilgængelige."));
   const now = Date.now();
   const current = prices.rows.find(row => Date.parse(row.start) <= now && now < Date.parse(row.end) && row.eur_mwh != null);
   const cheap = run?.summary?.cheapest_day;
@@ -519,7 +601,7 @@ async function overview() {
   const dataPanel = panel("Dataopdatering", sources.length ? table(["Kilde / job", "Status", "Seneste succes"], sources.map(j => [
     j.job, stateName(j.state), when(j.last_success),
   ])) : empty("Workerens første datajob er endnu ikke registreret."));
-  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, chartPanel(run, null, true), windowGrid, dataPanel];
+  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, graph, windowGrid, dataPanel];
 }
 async function forecastView() {
   const [run, models] = await Promise.all([api("forecast", {}, true), api("models")]);
@@ -530,13 +612,13 @@ async function forecastView() {
   archiveLink.href = "#praecision";
   controls.append(compare.wrap, archiveLink);
   const graphWrap = el("div");
-  graphWrap.append(chartPanel(run, null, false));
+  graphWrap.append(chartPanel(run));
   compare.select.addEventListener("change", async () => {
     const choice = compare.select.value;
     try {
       const alternate = choice ? await api("forecast", { model: choice }, true) : null;
       if (compare.select.value === choice) {
-        graphWrap.replaceChildren(chartPanel(run, alternate, false));
+        graphWrap.replaceChildren(chartPanel(run, { alternate }));
         if (choice) graphWrap.append(meta(alternate ? updateMeta(alternate) : "Denne model har endnu ingen arkiveret prognose."));
       }
     } catch (error) { graphWrap.append(el("p", error.message, "error")); }
