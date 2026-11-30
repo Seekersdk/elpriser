@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    JSON, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey,
+    JSON, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, ForeignKeyConstraint,
     Identity, Index, Integer, MetaData, String, Table, Text, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -128,6 +128,33 @@ scores = Table(
     Column("pinball", json_type),
     CheckConstraint("actual_eur_mwh IS NOT NULL"),
     Index("ix_score_target", "start"),
+)
+battery_plans = Table(
+    "battery_plan", metadata,
+    Column("forecast_id", ForeignKey("forecast_run.id"), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("day_start", timestamp, nullable=False),
+    Column("day_end", timestamp, nullable=False),
+    Column("hours", Integer, nullable=False),
+    Column("window_hours", Integer, nullable=False),
+    Column("charge_start", timestamp),
+    Column("discharge_start", timestamp),
+    Column("peak_start", timestamp, nullable=False),
+    Column("expected_spread", Float, nullable=False),
+    CheckConstraint("(charge_start IS NULL) = (discharge_start IS NULL)"),
+    Index("ix_battery_plan_day", "day"),
+)
+battery_scores = Table(
+    "battery_score", metadata,
+    Column("forecast_id", String(36), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("evaluated_at", timestamp, nullable=False),
+    Column("price_digest", String(64), nullable=False),
+    Column("mae", Float, nullable=False),
+    Column("realized_spread", Float, nullable=False),
+    Column("ideal_spread", Float, nullable=False),
+    Column("peak_miss", Float, nullable=False),
+    ForeignKeyConstraint(("forecast_id", "day"), ("battery_plan.forecast_id", "battery_plan.day")),
 )
 articles = Table(
     "article_revision", metadata, id_column(),

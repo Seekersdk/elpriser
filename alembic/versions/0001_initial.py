@@ -1,7 +1,7 @@
 """Initial market, model and forecast ledgers."""
 
 from alembic import op
-from ems.schema import metadata
+from ems.schema import battery_plans, battery_scores, metadata
 
 revision = "0001"
 down_revision = None
@@ -11,7 +11,8 @@ depends_on = None
 
 def upgrade():
     connection = op.get_bind()
-    metadata.create_all(connection, checkfirst=False)
+    initial_tables = [table for table in metadata.sorted_tables if table not in (battery_plans, battery_scores)]
+    metadata.create_all(connection, tables=initial_tables, checkfirst=False)
     if connection.dialect.name == "postgresql":
         op.execute("""
             CREATE FUNCTION prevent_forecast_mutation() RETURNS trigger AS $$

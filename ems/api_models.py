@@ -65,6 +65,56 @@ class ForecastComparisonResponse(BaseModel):
     series: list[ComparisonSeries]
 
 
+class BatteryWindow(BaseModel):
+    start: datetime
+    end: datetime
+
+
+class BatteryDecision(BaseModel):
+    forecast_id: str
+    model_id: str
+    model_version: str
+    charge: BatteryWindow | None
+    discharge: BatteryWindow | None
+    peak: BatteryWindow
+    expected_spread: float
+    mae: float | None
+    realized_spread: float | None
+    ideal_spread: float | None
+    missed_spread: float | None
+    peak_miss: float | None
+    evaluated_at: datetime | None
+
+
+class BatteryDay(BaseModel):
+    day: date
+    cycle_id: str
+    issued_at: datetime
+    hours: int
+    status: Literal["pending", "scored", "different_actuals"]
+    models: list[BatteryDecision]
+
+
+class BatteryRank(BaseModel):
+    model_id: str
+    days: int
+    mae: float
+    realized_spread: float
+    missed_spread: float
+    peak_miss: float
+
+
+class BatteryResponse(BaseModel):
+    area: Literal["DK1"]
+    unit: Literal["EUR/MWh"]
+    window_hours: int
+    eur_dkk: float
+    model_ids: list[str]
+    scored_days: int
+    ranking: list[BatteryRank]
+    days: list[BatteryDay]
+
+
 class Metrics(BaseModel):
     n: int
     mae: float | None

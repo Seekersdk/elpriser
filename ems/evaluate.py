@@ -4,6 +4,7 @@ from statistics import mean
 
 from sqlalchemy import and_, select
 
+from .battery import score_battery_pending
 from .db import insert_once
 from .features import PriceBook
 from .schema import models, points, runs, scores
@@ -13,6 +14,11 @@ LEAD_DAYS = (1, 2, 3, 5, 7)
 
 
 def score_pending(engine, *, batch_size=50_000):
+    result = score_prices_pending(engine, batch_size=batch_size)
+    return {**result, "battery_matched": score_battery_pending(engine)}
+
+
+def score_prices_pending(engine, *, batch_size):
     timestamp = utcnow()
     relation = points.outerjoin(scores, and_(points.c.forecast_id == scores.c.forecast_id,
                                               points.c.start == scores.c.start))

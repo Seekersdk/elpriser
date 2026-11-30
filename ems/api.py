@@ -11,9 +11,10 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from .api_models import (
-    AccuracyResponse, EventsResponse, ForecastComparisonResponse, HealthResponse, HistoryResponse, IndicatorsResponse,
-    IntelligenceResponse, ModelsResponse,
+    AccuracyResponse, BatteryResponse, EventsResponse, ForecastComparisonResponse, HealthResponse, HistoryResponse,
+    IndicatorsResponse, IntelligenceResponse, ModelsResponse,
 )
+from .battery import battery_report
 from .config import settings
 from .db import engine_for, jsonable
 from .evaluate import LEAD_DAYS, accuracy
@@ -274,6 +275,16 @@ def create_app(config=None, engine=None):
             raise HTTPException(422, "lead_day must be 1, 2, 3, 5 or 7")
         with db.connect() as conn:
             return accuracy(conn, days, model, lead_day)
+
+    @app.get("/api/v1/forecast/battery", dependencies=auth, response_model=BatteryResponse)
+    def forecast_battery(days: Annotated[int, Query(ge=1, le=30)] = 7):
+        """Compare simulated plans from one common, entirely predicted issue cycle per DK1 delivery day.
+
+        Spreads and whole-day MAE use EUR/MWh. The ranking uses matched days only, averaging across days.
+        Discharge follows charge within the same local day. The simulation assumes lossless spot arbitrage.
+        """
+        with db.connect() as conn:
+            return jsonable({**battery_report(conn, days, now=utcnow()), "eur_dkk": cfg.eur_dkk})
 
     @app.get("/api/v1/market/intelligence", dependencies=auth, response_model=IntelligenceResponse)
     def intelligence(limit: Annotated[int, Query(ge=1, le=90)] = 15):

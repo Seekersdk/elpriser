@@ -557,8 +557,61 @@ async function forecastView() {
   return [heading(routeNames.prognose, updateMeta(run)), controls, graphWrap, dailyPanel(run), probabilities, detail];
 }
 
+function batteryComparison(report) {
+  const section = panel("Batterisammenligning · DK1", meta(
+    "Hver model vælger to timer til opladning og derefter to timer til afladning, hvis den forventer et positivt spænd. " +
+    "Sammenligningen bruger sidste fælles kørsel, hvor hele døgnet var prognose. Spotværdi før tariffer og batteritab."
+  ));
+  if (!report) {
+    section.append(empty("Batterisammenligningen er endnu ikke tilgængelig."));
+    return section;
+  }
+  const ore = value => value == null ? "—" : fmt(value * report.eur_dkk / 10);
+  section.append(meta(report.scored_days + " evaluerede døgn med fælles prisgrundlag. Alle tal i øre/kWh."));
+  if (report.ranking.length) {
+    section.append(table(["Model", "Spotspænd", "Tab mod bedste valg", "Fejl over hele døgnet (MAE)", "Tab ved valg af pristop"],
+      report.ranking.map(row => [modelName(row.model_id), ore(row.realized_spread), ore(row.missed_spread),
+        ore(row.mae), ore(row.peak_miss)])));
+  }
+  if (!report.days.length) {
+    section.append(empty("Afventer et helt DK1-døgn med prognoser fra alle seks modeller."));
+    return section;
+  }
+  const initial = report.days.find(row => row.status === "scored") || report.days[report.days.length - 1];
+  const date = selectControl("Leveringsdøgn", report.days.map(row => [row.day, day(row.day)]), initial.day);
+  const filters = el("div", null, "filters");
+  filters.append(date.wrap);
+  const detail = el("div");
+  const localHour = new Intl.DateTimeFormat("da-DK", {
+    hour: "2-digit", minute: "2-digit", timeZone: "Europe/Copenhagen", timeZoneName: "short",
+  });
+  const interval = window => window ?
+    localHour.format(new Date(window.start)) + " – " + localHour.format(new Date(window.end)) : "Ingen";
+  function showDay() {
+    const row = report.days.find(item => item.day === date.select.value);
+    const status = {
+      pending: "Afventer et komplet sæt matchede spotpriser",
+      scored: "Evalueret med officielle spotpriser",
+      different_actuals: "Forskellige officielle prisrevisioner. Døgnet indgår ikke i rangeringen",
+    }[row.status];
+    detail.replaceChildren(meta("Fælles kørsel " + when(row.issued_at) + " · " + status),
+      table(["Model", "Opladning", "Afladning", "Forventet pristop", "Forventet spænd", "Målt spænd",
+        "Bedst muligt", "Døgnets MAE"], row.models.map(pick => [
+        modelName(pick.model_id), interval(pick.charge), interval(pick.discharge), interval(pick.peak),
+        ore(pick.expected_spread), ore(pick.realized_spread), ore(pick.ideal_spread), ore(pick.mae),
+      ])));
+  }
+  date.select.addEventListener("change", showDay);
+  showDay();
+  section.append(filters, detail);
+  return section;
+}
+
 async function accuracyView() {
-  const registry = await api("models");
+  const [registry, battery] = await Promise.all([
+    api("models"),
+    api("forecast/battery", { days: 7 }, true),
+  ]);
   const controls = el("div", null, "filters");
   const model = selectControl("Model", [["", "Alle modeller"], ...[...new Set(registry.rows.map(row => row.model_id))].map(id => [id, modelName(id)])]);
   const lead = selectControl("Prognosehorisont", [["", "Alle horisonter"], ...[1, 2, 3, 5, 7].map(value => [String(value), value + " døgn før"] )]);
@@ -614,7 +667,7 @@ async function accuracyView() {
   });
   history.append(form, rows);
   return [heading(routeNames.praecision, "Fejl i EUR/MWh. Store fejl er mindst 100 EUR/MWh."),
-    archiveComparison(registry), controls, results, history];
+    batteryComparison(battery), archiveComparison(registry), controls, results, history];
 }
 
 function analysisBlock(row) {

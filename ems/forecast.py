@@ -8,6 +8,7 @@ from lightgbm.basic import LightGBMError
 from sqlalchemy import func, select
 
 from .baselines import RECENT_BASELINE, recent_days, recent_prediction
+from .battery import plan_rows
 from .coupling import COUPLED_MODEL, coupled_prediction, de_predict, german_sample
 from .db import insert_once, jsonable
 from .features import FEATURE_NAMES, QUARTER, PriceBook, SignalBook, feature_row
@@ -18,7 +19,7 @@ from .germany import (
 from .intelligence import load_news, news_as_of, score_news
 from .market_calendar import CALENDAR_VERSION
 from .restload import RESTLOAD_MODEL, load_inputs as load_restload_inputs, predict as restload_predict
-from .schema import models, points, promotions, runs
+from .schema import battery_plans, models, points, promotions, runs
 from .sources import WEATHER_AREAS
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_hours, utcnow
 from .training import file_content, get_booster, interval, lead_bin, model_prediction
@@ -380,6 +381,7 @@ def generate(engine, cfg, *, origin=None):
         for run, pending in requests:
             conn.execute(runs.insert().values(**jsonable_run(run)))
             conn.execute(points.insert(), pending)
+            insert_once(conn, battery_plans, plan_rows(run["id"], pending))
     return {"cycle": cycle, "forecast_ids": [r["id"] for r, _ in requests], "anchor": jsonable(anchor),
             "official_hours": len(official), "champion": selected, "unavailable_models": unavailable,
             "missing_hours": next(r["inputs"]["missing_price_hours"] for r, _ in requests if r["is_champion"])}
