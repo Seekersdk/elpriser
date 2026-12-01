@@ -26,6 +26,7 @@ from .intelligence import load_news, news_as_of, score_news
 from .market_calendar import CALENDAR_VERSION
 from .schema import champion, models, promotions
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, utc, utcnow
+from .weather_time import DELIVERY_HOUR, SOURCE_HOUR
 
 log = logging.getLogger(__name__)
 MIN_ROWS = 350
@@ -446,8 +447,18 @@ def train(engine, config, *, cutoff=None, publish=True):
         holdout = min(r[0] for r in test)
         if prior_cutoff and utc(prior_cutoff) <= holdout:
             incumbent_artifact = file_content(config, incumbent)
+            incumbent_test = test
+            alignment = incumbent["parameters"].get("weather_alignment", SOURCE_HOUR)
+            if alignment != sb.weather_alignment:
+                # Score the incumbent on exactly these targets using its original feature definition.
+                view = sb.with_weather_alignment(alignment)
+                incumbent_test = [
+                    (origin, lead, feature_row(book, view, origin, origin + lead * HOUR,
+                                              config.training_price_proxy)[0], price, baseline, news)
+                    for origin, lead, _, price, baseline, news in test
+                ]
             incumbent_metrics = metrics(predict_split(get_booster(incumbent_artifact), incumbent["model_id"],
-                                                     test, config.model_threads, profiles=profiles), test)
+                                                     incumbent_test, config.model_threads, profiles=profiles), test)
         if incumbent_metrics is None or incumbent_metrics["mae"] <= report[selection]["mae"]:
             selection = "incumbent"
     feature_coverage = {
@@ -464,6 +475,7 @@ def train(engine, config, *, cutoff=None, publish=True):
         return result
 
     manifest = {
+        "weather_alignment": DELIVERY_HOUR,
         "price_revision_hash": digest(book.ids), "signal_revision_hash": digest(sb.ids),
         "price_revision_max_id": max(book.ids, default=None),
         "signal_revision_max_id": max(sb.ids, default=None),

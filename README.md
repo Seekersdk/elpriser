@@ -35,6 +35,8 @@ Ved opstart henter workeren som standard 180 dages markedshistorik, udarbejder b
 
 ## Coolify på Proxmox
 
+Efter en opdatering retter vejrimporten sol og nedbør fra første indsamling. Allerede trænede modeller bruger fortsat deres oprindelige tidsplacering. Nye træninger gemmer tidsplaceringen i modelversionen. Se [Forsøg med leveringstime og kendt DK1-pris](#forsøg-med-leveringstime-og-kendt-dk1-pris) for sammenligningen.
+
 1. Læg projektmappen i et Git-repository, som Coolify kan læse. Vælg din eksisterende Docker-destination i Coolify, opret en **Application** fra repositoryet og vælg **Docker Compose** som build pack.
 2. Hvis projektmappen er indlejret, sæt **Base Directory** til `/ems-price-predictor`. Hvis projektets filer ligger i Git-repositoryets rod, sæt den til `/`. Sæt **Docker Compose Location** til `/docker-compose.yml` relativt til Base Directory. Brug hovedfilen alene. [Coolify Docker Compose](https://coolify.io/docs/applications/builds/docker-compose)
 3. Tilføj de to påkrævede hemmeligheder i **Environment Variables**. Tilføj eventuelt et separat `EMS_API_TOKEN`. Brug Runtime Variables, og gem værdierne som hemmelige i Coolify. Databasen bruger den interne adresse `db`.
@@ -387,3 +389,26 @@ I risikoanalysen sammenlignes de højeste og laveste vindafvigelser inden for tr
 På de 14.112 timer fra juli–oktober var MAE 35,22 øre/kWh for referencen, 35,85 med begge vindprognoser og 36,04 med forskellen oveni. På 840 novembertimer var tallene 40,47, 41,01 og 40,64. Stor vinduenighed hang sammen med højere fejl i juli–oktober, mens novemberprøven viste næsten samme fejl ved stor og lille forskel. Intervaldækningen steg i november fra 62,9 % til 66,1 % med vinduenighed, målt på 828 fælles timer. Den nominelle dækning var 80 %.
 
 På alle fem novemberudstedelser faldt opladningsmerprisen for syvdøgnsblandingen fra 30,25 til 16,45 øre/kWh med vinduenighed. Forskellen stammer især fra udstedelsen 15. november, hvor merprisen faldt fra 75,85 til 3,89 øre/kWh. På de øvrige fire udstedelser var den gennemsnitlige merpris henholdsvis 18,85 og 19,59 øre/kWh.
+
+### Forsøg med leveringstime og kendt DK1-pris
+
+Open-Meteo angiver solindstråling som et gennemsnit og nedbør som en sum for timen **før** kildens tidsstempel. En måling kl. 12 UTC gælder derfor kl. 11–12 UTC. Temperatur og vind bruger fortsat kildens tid. Det gælder både i indsamlingen og ved læsning af tidligere gemte vejrrækker. Hver gammel model kan genbruge sin oprindelige tidsplacering (`source_hour_v1`). En nytrænet model og dens arkiverede prognoser angiver `delivery_hour_v2` for de korrigerede leveringstimer. [Open-Meteos feltdefinitioner](https://open-meteo.com/en/docs#hourly_parameter_definition)
+
+Med `AUTO_TRAIN=true` kører workeren forsøget hver mandag kl. 04.15 dansk tid. Det bruger den første arkiverede DK1-udstedelse pr. dansk dato, op til 42 træningsdatoer og derefter syv testdatoer. Den sidste testudstedelse får tid til at få officielle priser for alle syv prognosedøgn. Hver kørsel gemmes i PostgreSQL som jobbet `weather-curve-study`. Den seneste vises under **Prognosepræcision** og i `/api/v1/health`. Forsøget træner sine egne modeller og vælger ingen ny produktionsmodel.
+
+De fire varianter bruger den samme LightGBM-opsætning og de samme leveringstimer.
+
+1. **Kontrol** bruger den oprindelige tidsplacering af vejret.
+2. **Rettet vejr** ændrer alene tidsplaceringen af sol og nedbør.
+3. **Kendt DK1-kurve** tilføjer det senest kendte komplette danske spotdøgn til kontrollen. Modellen får døgnets gennemsnit, prisen på samme lokale klokkeslæt, den højeste timepris kl. 17–22 og afstanden til måldøgnet.
+4. **DK1-kurve og tysk prisforskel** tilføjer forskellen DK1 minus DE for både døgnet og klokkeslættet. Det kræver en komplet tysk priskurve for samme leveringsdato.
+
+En kurve må kun bruges til efterfølgende leveringsdatoer, og hver revision skal være hentet senest ved prognosens udstedelse. Tilbagefyldte priser og vejrkørsler hentet senere kan derfor ikke tilføjes til et historisk input. Hvert evalueret døgn skal ligge inden for prognosens 168 timer, have været helt ukendt ved udstedelsen og have officielle priser for alle sine 23, 24 eller 25 timer. For hvert prognosedøgn viser rapporten den gennemsnitlige absolutte prisfejl og tabt spotprisspænd i øre/kWh. Spændet sammenlignes med det bedste mulige valg af to sammenhængende ladetimer efterfulgt af to afladetimer samme døgn. Beregningen ser alene på spotprisen.
+
+En variant kræver mindst 14 brugbare udstedelsesdatoer til træning og syv senere til test. Rapporten oplyser dækningen og markerer et utilstrækkeligt arkiv med `insufficient_archive`. Udstedelser kan dele leveringstimer. En ny uge tilføjer derfor færre uafhængige observationer end antallet af timeprognoser antyder.
+
+I Coolifys workerterminal kan en valgfri historisk periode afprøves med følgende kommando. `--holdout-start` er den første danske udstedelsesdato i testen. `--as-of` fastfryser, hvornår officielle testpriser senest må være hentet. Kommandoen læser databasen og udskriver JSON.
+
+```sh
+python -m scripts.compare_weather_curve --holdout-start 2026-11-30 --fit-days 42 --holdout-days 7 --as-of 2026-12-01T00:48:00Z
+```

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
@@ -8,6 +9,7 @@ from sqlalchemy import or_, select
 
 from .schema import prices, signals
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, utc
+from .weather_time import DELIVERY_HOUR, OPEN_METEO, PRECEDING_HOUR, SOURCE_HOUR, delivery_start
 
 NEIGHBORS = ("DK2", "DE", "NO2", "SE3", "SE4")
 WEATHER = ("temperature_2m", "wind_speed_100m", "wind_direction_100m", "precipitation", "shortwave_radiation")
@@ -105,18 +107,30 @@ class PriceBook:
 
 
 class SignalBook:
-    def __init__(self, rows):
+    def __init__(self, rows, *, weather_alignment=DELIVERY_HOUR):
+        if weather_alignment not in (DELIVERY_HOUR, SOURCE_HOUR):
+            raise ValueError(f"Unknown weather alignment: {weather_alignment}")
+        self.weather_alignment = weather_alignment
         self.timelines = defaultdict(list)
+        self._source_hours = defaultdict(list)
         self.ids = []
         for raw in rows:
             row = aware_row(raw, ("start", "end", "available_at"))
+            if row["name"] in PRECEDING_HOUR:
+                # Both views point at the same revision, with the original availability and ID.
+                source_hour = row["start"]
+                if row["source"] in OPEN_METEO:
+                    row["start"] = delivery_start(row["name"], row["start"], row["source_version"])
+                    row["end"] = row["start"] + HOUR
+                    source_hour = row["end"]
+                self._source_hours[row["name"], row["area"], source_hour, row["kind"]].append(row)
             key = row["name"], row["area"], row["start"], row["kind"]
             self.timelines[key].append(row)
             self.ids.append(row["id"])
         self.indicator = lru_cache(maxsize=4096)(self.indicator)
 
     @classmethod
-    def load(cls, conn, start, end, as_of, *, training=False):
+    def load(cls, conn, start, end, as_of, *, training=False, weather_alignment=DELIVERY_HOUR):
         eligible_kind = or_(signals.c.kind.in_(("forecast", "indicator")),
                             (signals.c.area == "DE") & (signals.c.name == "load_mw") &
                             (signals.c.kind == "observation"))
@@ -124,14 +138,27 @@ class SignalBook:
             signals.c.source != "open-meteo", signals.c.availability_basis == "run_plus_8h"
         )] if training else []
         return cls(conn.execute(select(signals).where(
-            signals.c.start >= start, signals.c.start < end,
+            # Include boundary rows for both old source stamps and new delivery intervals.
+            or_((signals.c.start >= start) & (signals.c.start < end),
+                signals.c.source.in_(OPEN_METEO) & signals.c.name.in_(PRECEDING_HOUR) &
+                (signals.c.start >= start - HOUR) & (signals.c.start < end + HOUR)),
             signals.c.retrieved_at <= as_of, signals.c.available_at <= as_of,
             eligible_kind, *availability,
             signals.c.name.in_((*WEATHER, *GRID, "de_industry_output_index", *(name for name, _, _ in INDICATORS))),
-        ).order_by(signals.c.available_at, signals.c.id)).mappings())
+        ).order_by(signals.c.available_at, signals.c.id)).mappings(), weather_alignment=weather_alignment)
+
+    def with_weather_alignment(self, mode):
+        if mode not in (SOURCE_HOUR, DELIVERY_HOUR):
+            raise ValueError(f"Unknown weather alignment: {mode}")
+        if self.weather_alignment == mode:
+            return self
+        view = copy(self)
+        view.weather_alignment = mode
+        return view
 
     def at(self, name, area, target, origin, kind):
-        for row in reversed(self.timelines.get((name, area, target, kind), ())):
+        index = self._source_hours if self.weather_alignment == SOURCE_HOUR and name in PRECEDING_HOUR else self.timelines
+        for row in reversed(index.get((name, area, target, kind), ())):
             if row["available_at"] <= origin:
                 return row
         return None
@@ -140,7 +167,7 @@ class SignalBook:
         if kind == "observation" and target + HOUR > origin:
             return ()
         first = self.at(name, area, target, origin, kind)
-        if first is None or first["end"] == target + HOUR:
+        if first is None or first["end"] - first["start"] == HOUR:
             return (first,) if first else ()
         step = first["end"] - target
         if step not in (QUARTER, 2 * QUARTER):

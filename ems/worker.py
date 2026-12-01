@@ -17,6 +17,7 @@ from .sources import (HTTP, backfill_weather, entsoe_load, gas_storage, german_g
                       reservoirs, weather)
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
 from .training import train
+from .weather_curve_study import replay as replay_weather_curve
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +218,21 @@ def forecast_job(engine, cfg):
     return attempt(engine, "forecast", lambda: generate(engine, cfg))
 
 
+def weekly_weather_curve_study(engine, cfg):
+    def run():
+        now = utcnow()
+        # Allow eight days for the final issuance's unknown delivery week to settle.
+        holdout_start = now.astimezone(COPENHAGEN).date() - 15 * DAY
+        with engine.connect() as conn:
+            report = replay_weather_curve(conn, holdout_start, 42, 7, now, cfg.eur_dkk, cfg.model_threads)
+        scored = report["state"] == "scored"
+        message = ("Sammenligningen er klar under Prognosepræcision." if scored else
+                   "Afventer mindst 14 brugbare træningsdatoer og 7 senere testdatoer.")
+        return {"state": "ok" if scored else "insufficient_data", "message": message, "report": report}
+
+    return attempt(engine, "weather-curve-study", run)
+
+
 def restload_jobs(engine, cfg):
     attempt(engine, "restload-model", lambda: register_restload_model(engine, cfg))
     source_job(engine, "restload-the", lambda http: gas_signals(http, cfg))
@@ -280,5 +296,7 @@ def serve_worker(engine, cfg):
     if cfg.auto_train:
         scheduler.add_job(lambda: attempt(engine, "training", lambda: train(engine, cfg)), "cron",
                           day_of_week="sun", hour=3, minute=20, id="training")
+        scheduler.add_job(lambda: weekly_weather_curve_study(engine, cfg), "cron",
+                          day_of_week="mon", hour=4, minute=15, id="weather_curve_study")
     log.info("Scheduler started with %s jobs", len(scheduler.get_jobs()))
     scheduler.start()

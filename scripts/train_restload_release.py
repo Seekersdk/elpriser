@@ -11,6 +11,7 @@ import numpy as np
 from ems.db import jsonable
 from ems.restload import AREAS, COMPONENTS, CONTROL_FEATURES, LOAD_DELAY, PRICE_FEATURES, SEED_ARTIFACT, gas_at, gas_pressure
 from ems.timebase import DAY, HOUR, utc
+from ems.weather_time import DELIVERY_HOUR
 from scripts.compare_no2_hydro_export import read_json
 from scripts.compare_residual_load import (
     FOLDS, STAGE_PARAMS, component_inputs, component_labels, crossfit_components, fit_components, gas_series,
@@ -66,7 +67,7 @@ def build(directory, cutoff, output):
     artifact = {"schema": 1, "booster": price.model_to_string(), "feature_names": PRICE_FEATURES,
                 "component_boosters": stage_models, "german_threshold_mw": threshold,
                 "training": {"cutoff": cutoff, "price_rows": len(targets), "component_rows": stage_rows,
-                             "observation_snapshot": retrieved,
+                             "observation_snapshot": retrieved, "weather_alignment": DELIVERY_HOUR,
                              "availability": "historical_availability_proxy", "price_parameters": PRICE_PARAMS,
                              "component_parameters": STAGE_PARAMS}}
     output.parent.mkdir(parents=True, exist_ok=True)

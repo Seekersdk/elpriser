@@ -19,6 +19,7 @@ from ems.germany import thermal_degree_hours
 from ems.market_calendar import CALENDAR_FEATURES, calendar_features
 from ems.sources import HTTP, SourceError, number
 from ems.timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
+from ems.weather_time import PRECEDING_HOUR
 from scripts.compare_no2_hydro_export import read_json
 from scripts.compare_no2_price_signals import JAO_URL
 from scripts.compare_residual_load import EDS_COLUMNS, gas_series
@@ -270,6 +271,14 @@ def complete_sum(parts):
     return sum(parts) if all(value is not None for value in parts) else None
 
 
+def delivery_weather(raw, start):
+    """The ERA5 cache retains Open-Meteo's original UTC stamps for every point."""
+    empty = (None,) * (len(WEATHER_POINTS) * len(WEATHER_FIELDS))
+    current, following = raw.get(start, empty), raw.get(start + HOUR, empty)
+    return [following[i] if field in PRECEDING_HOUR else current[i]
+            for i, field in enumerate(WEATHER_FIELDS * len(WEATHER_POINTS))]
+
+
 def annual_panel(directory):
     cache = directory / "dk1-driver-sources"
     spot, dk, de, weather = (load_series(cache, name) for name in ("spot", "dk_power", "de_power", "weather"))
@@ -284,7 +293,7 @@ def annual_panel(directory):
             complete_sum(dk_raw[3:5]), complete_sum(dk_raw[1:5]), complete_sum(dk_raw[5:9]))
         de_load, de_land, de_sea, de_solar, de_gas = de.get(stamp, (None,) * 5)
         de_wind = complete_sum((de_land, de_sea))
-        weather_values = weather.get(stamp, [None] * (len(WEATHER_POINTS) * len(WEATHER_FIELDS)))
+        weather_values = delivery_weather(weather, stamp)
         gas_day = local.date() if local.hour >= 6 else local.date() - DAY
         rows.append({
             "price_eur_mwh": spot.get(stamp), "hour": local.hour, "weekday": local.weekday(), "month": local.month,

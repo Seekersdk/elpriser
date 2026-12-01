@@ -1,4 +1,5 @@
 from collections import defaultdict
+from functools import lru_cache
 import logging
 from statistics import mean
 from uuid import uuid4
@@ -23,6 +24,7 @@ from .schema import battery_plans, models, points, promotions, runs
 from .sources import WEATHER_AREAS
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_hours, utcnow
 from .training import file_content, get_booster, interval, lead_bin, model_prediction
+from .weather_time import SOURCE_HOUR
 
 BASELINE = "baseline-v1"
 log = logging.getLogger(__name__)
@@ -205,16 +207,14 @@ def generate(engine, cfg, *, origin=None):
     anchor = floor_hour(official_until + HOUR - QUARTER) if official_until else start
     end = anchor + 168 * HOUR
     targets = list(hours_between(start, end))
-    rows = [feature_row(book, sb, origin, target, track=True) for target in targets]
-    germany_rows = germany_forecast_rows(book, sb, origin, targets, cfg.weather_enabled) if any(
-        version["model_id"] in (GERMANY_MODEL, COUPLED_MODEL, RESTLOAD_MODEL) for version in active
-    ) else []
-    de_samples = [german_sample(book, origin, target, row[0], track=True)
-                  for target, row in zip(targets, germany_rows, strict=True)] if any(
-        version["model_id"] == COUPLED_MODEL for version in active
-    ) else []
+    @lru_cache(maxsize=4)
+    def rows_for(alignment, german):
+        view = sb.with_weather_alignment(alignment)
+        if german:
+            return germany_forecast_rows(book, view, origin, targets, cfg.weather_enabled)
+        return [feature_row(book, view, origin, target, track=True) for target in targets]
+
     recent_profile = recent_days(book, origin) if any(r["model_id"] == RECENT_BASELINE for r in active) else []
-    baseline_values = [row[1] for row in rows]
     seasonal = seasonal_thresholds(book, start, origin, targets)
     active_news = news_as_of(news, origin)
     news_data = [score_news(active_news, target) for target in targets]
@@ -222,7 +222,9 @@ def generate(engine, cfg, *, origin=None):
     for version in active:
         kind = version["model_id"]
         uses_weather = kind in (GERMANY_MODEL, COUPLED_MODEL, RESTLOAD_MODEL)
-        model_rows = germany_rows if uses_weather else rows
+        alignment = version["parameters"].get("weather_alignment", SOURCE_HOUR)
+        model_rows = rows_for(alignment, uses_weather)
+        baseline_values = [row[1] for row in model_rows]
         de_quotes = [None] * len(targets)
         restload_points = [None] * len(targets)
         uses_price_baseline = kind in ("baseline", RECENT_BASELINE)
@@ -245,6 +247,8 @@ def generate(engine, cfg, *, origin=None):
                 model_features = booster.feature_name()
                 stage1 = get_booster({"booster": artifact["de_stage_booster"]})
                 previous = get_booster({"booster": artifact["weather_booster"]})
+                de_samples = [german_sample(book, origin, target, row[0], track=True)
+                              for target, row in zip(targets, model_rows, strict=True)]
                 de_quotes = de_predict(stage1, de_samples, cfg.model_threads)
                 values = [row[0] for row in model_rows]
                 supported = [row[3]["weather_model_applied"] for row in model_rows]
@@ -257,7 +261,7 @@ def generate(engine, cfg, *, origin=None):
                                                    restload_inputs, cfg.model_threads)
                 predictions = [point.prediction for point in restload_points]
             else:
-                predictions = model_prediction(booster, kind, [v[0] for v in rows], estimates,
+                predictions = model_prediction(booster, kind, [v[0] for v in model_rows], estimates,
                                                cfg.model_threads, [n[0] for n in news_data])
         except (ValueError, OSError, KeyError, AttributeError, LightGBMError) as error:
             unavailable.append(version["version"])
@@ -357,6 +361,8 @@ def generate(engine, cfg, *, origin=None):
             "release_basis": "native_prices_observed_in_system", "official_until": official_until,
             "missing_price_hours": sum(p["status"] == "missing" for p in pending),
         }
+        if not uses_price_baseline:
+            inputs["weather_alignment"] = alignment
         if kind == RECENT_BASELINE:
             inputs["recent_price_days"] = {day.day.isoformat(): list(day.price_ids) for day in recent_profile}
         if uses_weather:

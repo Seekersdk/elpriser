@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from .db import digest, insert_once
 from .schema import prices, signals
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
+from .weather_time import INTERVAL_SUFFIX, PRECEDING_HOUR, delivery_start
 
 log = logging.getLogger(__name__)
 TRANSITION = local_midnight(utc("2025-10-01T00:00Z").date())
@@ -248,7 +249,8 @@ def weather(http, cfg, *, run=None, start=None, end=None):
         "hourly": ",".join(WEATHER_FIELDS), "wind_speed_unit": "ms",
     }
     if observation:
-        params.update(start_date=start.date().isoformat(), end_date=(end - HOUR).date().isoformat())
+        # A value timestamped at the exclusive end describes the final hour of solar/rain.
+        params.update(start_date=start.date().isoformat(), end_date=end.date().isoformat())
         endpoint = cfg.weather_observation_url
     else:
         params.update(models=cfg.weather_model, forecast_days=10)
@@ -274,16 +276,20 @@ def weather(http, cfg, *, run=None, start=None, end=None):
         times = data["time"]
         version = weather_version_prefix(cfg, coordinates) + recorded_version
         for requested, unit in WEATHER_FIELDS.items():
+            field_version = version + INTERVAL_SUFFIX if requested in PRECEDING_HOUR else version
             values = data.get(requested, [None] * len(times))
             if len(values) != len(times):
                 raise SourceError(f"Open-Meteo: misaligned {area}/{requested}")
             for time, value in zip(times, values, strict=True):
-                valid = utc(time, assume_utc=True)
+                stamp = utc(time, assume_utc=True)
+                valid = stamp - HOUR if requested in PRECEDING_HOUR else stamp
+                if observation and not start <= valid < end:
+                    continue
                 result.append(signal(
                     "open-meteo" if not observation else "open-meteo:reanalysis", requested, area,
                     "observation" if observation else "forecast", unit, valid, valid + HOUR,
                     value, fetched, issued=run, available=available,
-                    basis="run_plus_8h" if run else "first_seen", version=version,
+                    basis="run_plus_8h" if run else "first_seen", version=field_version,
                 ))
     return result
 
@@ -298,13 +304,13 @@ def missing_weather_hours(conn, cfg, run):
     stored = select(signals.c.area, signals.c.name, signals.c.start, signals.c.source_version).where(
         signals.c.source == "open-meteo", signals.c.kind == "forecast",
         signals.c.issued_at == run, signals.c.availability_basis == "run_plus_8h",
-        signals.c.start >= start, signals.c.start < end, signals.c.value.is_not(None),
+        signals.c.start >= start, signals.c.start < end + HOUR, signals.c.value.is_not(None),
         signals.c.name.in_(WEATHER_FIELDS), signals.c.area.in_(versions),
-        signals.c.source_version.in_(list(versions.values())),
+        signals.c.source_version.in_([v + suffix for v in versions.values() for suffix in ("", INTERVAL_SUFFIX)]),
     )
     for area, name, hour, version in conn.execute(stored):
-        if version == versions[area]:
-            missing.discard((area, name, utc(hour, assume_utc=True)))
+        if version.removesuffix(INTERVAL_SUFFIX) == versions[area]:
+            missing.discard((area, name, delivery_start(name, utc(hour, assume_utc=True), version)))
     return missing
 
 

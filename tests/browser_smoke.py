@@ -61,6 +61,12 @@ def main():
                     page.get_by_label("Sammenlign med").select_option("lightgbm")
                     page.locator(".legend").get_by_text("LightGBM", exact=True).wait_for()
                 if label == "Præcision":
+                    study = page.get_by_role("heading", name="Ugeforsøg · Vejrtimer og kendte priser").locator("../..")
+                    study.wait_for()
+                    horizon = study.get_by_label("Forsøgets prognosedøgn")
+                    if horizon.count():
+                        horizon.select_option("7")
+                        study.get_by_role("columnheader", name="Tabt prisspænd").wait_for()
                     compare = page.get_by_role("heading", name="Officielle priser og tidligere prognoser").locator("../..")
                     compare.get_by_role("cell", name="4 døgn før", exact=True).wait_for()
                     compare.get_by_role("cell", name="6 døgn før", exact=True).wait_for()

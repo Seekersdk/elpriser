@@ -720,10 +720,64 @@ function batteryResult(report) {
   return section;
 }
 
+function weatherCurveStudy(status) {
+  const section = panel("Ugeforsøg · Vejrtimer og kendte priser");
+  const job = status?.jobs.find(row => row.job === "weather-curve-study");
+  if (!job) {
+    section.append(empty(status ? "Der er endnu ingen registreret kørsel af ugeforsøget." : "Forsøgets status kunne ikke hentes."));
+    return section;
+  }
+  section.append(meta("Seneste kørsel " + when(job.finished_at || job.started_at)));
+  if (job.state === "error") {
+    section.append(el("p", "Forsøget fejlede. Se detaljer under Systemstatus.", "error"));
+    return section;
+  }
+  const report = job.detail?.report;
+  if (!report || job.state === "insufficient_data") {
+    section.append(empty(job.state === "running" ? "Forsøget kører." :
+      job.detail?.message || "Der er endnu for få sammenlignelige udstedelser."));
+    if (report) {
+      const pairs = report.paired_samples;
+      const counts = pairs ? { fit: pairs.fit.origins, holdout: pairs.holdout.origins } : report.archived_origin_days;
+      if (counts) section.append(meta(fmt(counts.fit) + (pairs ? " brugbare" : " arkiverede") +
+        " udstedelsesdage til træning (mindst " + fmt(report.required_supported_origin_days.fit) + ") · " + fmt(counts.holdout) +
+        " til evaluering (mindst " + fmt(report.required_supported_origin_days.holdout) + ")."));
+    }
+    return section;
+  }
+  const names = {
+    control: "Reference",
+    corrected_weather: "Korrekt time for sol og nedbør",
+    known_dk1_curve: "Kendt DK1-priskurve",
+    known_dk1_curve_and_de_spread: "Kendt DK1-priskurve og prisforskel til Tyskland",
+  };
+  const horizon = selectControl("Forsøgets prognosedøgn",
+    Array.from({ length: 7 }, (_, i) => [String(i + 1), "Døgn " + (i + 1)]), "1");
+  const filters = el("div", null, "filters");
+  filters.append(horizon.wrap);
+  const results = el("div");
+  results.setAttribute("aria-live", "polite");
+  function showDay() {
+    const rows = Object.entries(report.variants).map(([name, variant]) => {
+      const score = variant.day_scores?.[horizon.select.value];
+      const state = variant.state !== "scored" ? "For lidt historik" : score?.cycles ? "Evalueret" : "Mangler komplette døgn";
+      return [names[name] || name, state, fmt(score?.mae_oere_kwh), fmt(score?.missed_spread_oere_kwh),
+        fmt(score?.hours), fmt(score?.cycles)];
+    });
+    results.replaceChildren(table(["Variant", "Status", "Prisfejl (MAE)", "Tabt prisspænd", "Pristimer", "Batteriplaner"], rows));
+  }
+  horizon.select.addEventListener("change", showDay);
+  showDay();
+  section.append(meta("Døgn 1 starter på datoen for den første ukendte pristime. Varianterne sammenlignes på de samme leveringstimer."),
+    filters, results, meta("Begge fejl vises i øre/kWh. Tabt prisspænd måles mod døgnets bedste valg af to ladetimer og to senere afladetimer, før omkostninger."));
+  return section;
+}
+
 async function accuracyView() {
-  const [registry, battery] = await Promise.all([
+  const [registry, battery, status] = await Promise.all([
     api("models"),
     api("forecast/battery", { days: 7 }, true),
+    api("health").catch(() => null),
   ]);
   const controls = el("div", null, "filters");
   const model = selectControl("Model", [["", "Alle modeller"], ...[...new Set(registry.rows.map(row => row.model_id))].map(id => [id, modelName(id)])]);
@@ -780,7 +834,7 @@ async function accuracyView() {
   });
   history.append(form, rows);
   return [heading(routeNames.praecision, "Fejl i EUR/MWh. Store fejl er mindst 100 EUR/MWh."),
-    batteryComparison(battery), archiveComparison(registry), controls, results, history];
+    batteryComparison(battery), weatherCurveStudy(status), archiveComparison(registry), controls, results, history];
 }
 
 function analysisBlock(row) {

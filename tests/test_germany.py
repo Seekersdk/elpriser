@@ -10,6 +10,7 @@ from ems.market_calendar import CALENDAR_FEATURES, calendar_features, holidays
 from ems.schema import signals
 from ems.sources import WEATHER_AREAS, german_grid_load, german_industry, signal, weather
 from ems.timebase import DAY, HOUR, utc
+from ems.weather_time import INTERVAL_SUFFIX
 
 
 def test_german_and_danish_holidays_and_bridge_days():
@@ -29,7 +30,7 @@ def test_archived_weather_is_as_of_in_all_three_zones(db):
     target = origin + 2 * DAY
     rows = [signal("open-meteo", name, area, "forecast", "test", target, target + HOUR,
                    number, origin + 5 * DAY, issued=origin - 9 * HOUR, available=origin - HOUR,
-                   basis="run_plus_8h", version="wx-old")
+                   basis="run_plus_8h", version="wx-old" + INTERVAL_SUFFIX)
             for (area, number) in zip(WEATHER_AREAS, (10, 11, 12), strict=True) for name in WEATHER]
     rows.extend([
         signal("open-meteo", "wind_speed_100m", "DE_NORTH", "forecast", "test", target, target + HOUR,
