@@ -5,7 +5,7 @@ from sqlalchemy import and_, func, select
 
 from .db import digest, insert_once
 from .schema import battery_plans, battery_scores, models, runs, scores
-from .timebase import COPENHAGEN, DAY, HOUR, hours_between, local_midnight, utc, utcnow
+from .timebase import COPENHAGEN, DAY, HOUR, hours_between, local_hours, local_midnight, utc, utcnow
 
 WINDOW_HOURS = 2
 COMPARISON_MODELS = (
@@ -120,8 +120,39 @@ def decision(row):
     )
 
 
-def battery_report(conn, days, *, now=None):
-    today = (now or utcnow()).astimezone(COPENHAGEN).date()
+def horizon_cycles(conn, days, now, lead_day):
+    """Choose one issue per due delivery day independently of model availability or outcome."""
+    first_issue = conn.scalar(select(runs.c.created_at).where(
+        runs.c.area == "DK1", select(battery_plans.c.forecast_id).where(
+            battery_plans.c.forecast_id == runs.c.id).exists(),
+    ).order_by(runs.c.created_at).limit(1))
+    if first_issue is None:
+        return {}
+    first_issue = utc(first_issue, assume_utc=True)
+    today = now.astimezone(COPENHAGEN).date()
+    targets = {}
+    for offset in range(1 - days, lead_day + 1):
+        day = today + offset * DAY
+        target = local_midnight(day) - lead_day * DAY
+        if first_issue <= target + 3 * HOUR <= now:
+            targets[day] = target
+    if not targets:
+        return {}
+    issues = conn.execute(select(runs.c.created_at, runs.c.cycle_id).distinct().where(
+        runs.c.area == "DK1", runs.c.created_at >= max(first_issue, min(targets.values()) - 3 * HOUR),
+        runs.c.created_at <= max(targets.values()) + 3 * HOUR,
+    ))
+    issues = [(utc(stamp, assume_utc=True), cycle) for stamp, cycle in issues]
+    chosen = {}
+    for day, target in targets.items():
+        nearby = [(abs(stamp - target), stamp, cycle) for stamp, cycle in issues if abs(stamp - target) <= 3 * HOUR]
+        chosen[day] = min(nearby)[1:] if nearby else (None, None)
+    return chosen
+
+
+def battery_report(conn, days, *, now=None, lead_day=None):
+    now = now or utcnow()
+    today = now.astimezone(COPENHAGEN).date()
     archive = battery_plans.outerjoin(battery_scores).join(runs).join(models)
     query = select(
         battery_plans, runs.c.cycle_id, runs.c.created_at, runs.c.model_version, models.c.model_id,
@@ -132,19 +163,37 @@ def battery_report(conn, days, *, now=None):
         battery_plans.c.day.between(today - days * DAY, today + 7 * DAY),
     ).order_by(battery_plans.c.day, runs.c.created_at.desc(), runs.c.cycle_id.desc(),
                runs.c.is_champion.desc(), models.c.created_at.desc(), runs.c.model_version.desc())
+    fixed = horizon_cycles(conn, days, now, lead_day) if lead_day is not None else None
+    if fixed is not None:
+        query = query.where(runs.c.cycle_id.in_([cycle for _, cycle in fixed.values() if cycle]))
     cohorts = defaultdict(dict)
     for row in conn.execute(query).mappings():
         cohorts[row["day"], row["cycle_id"]].setdefault(row["model_id"], row)
     daily = {}
-    for (day, cycle_id), by_model in cohorts.items():
-        if day in daily or len(by_model) != len(COMPARISON_MODELS):
+    if fixed is None:
+        choices = [(day, cycle, next(iter(group.values()))["created_at"], group)
+                   for (day, cycle), group in cohorts.items()]
+    else:
+        choices = [(day, cycle, stamp, cohorts.get((day, cycle), {})) for day, (stamp, cycle) in fixed.items()]
+    for day, cycle_id, stamp, by_model in choices:
+        missing = [model for model in COMPARISON_MODELS if model not in by_model]
+        if day in daily or (fixed is None and missing):
             continue
-        rows = [by_model[model] for model in COMPARISON_MODELS]
+        rows = [by_model[model] for model in COMPARISON_MODELS if model in by_model]
         digests = {row["price_digest"] for row in rows}
         status = "pending" if None in digests else "scored" if len(digests) == 1 else "different_actuals"
-        daily[day] = dict(day=day, cycle_id=cycle_id, issued_at=rows[0]["created_at"],
-                          hours=rows[0]["hours"], status=status, models=[decision(row) for row in rows])
-    settled = [entry for entry in daily.values() if entry["status"] == "scored"][-days:]
+        if missing:
+            status = "missing_plans" if cycle_id else "missing_cycle"
+        daily[day] = dict(day=day, cycle_id=cycle_id, issued_at=stamp, hours=local_hours(day),
+                          status=status, missing_models=missing, models=[decision(row) for row in rows])
+    eligible = [entry for day, entry in daily.items() if fixed is None or day <= today]
+    settled = [entry for entry in eligible if entry["status"] == "scored"][-days:]
+    coverage = []
+    if fixed is not None:
+        for model in COMPARISON_MODELS:
+            present = [row for entry in eligible for row in entry["models"] if row["model_id"] == model]
+            coverage.append(dict(model_id=model, expected=len(eligible), delivered=len(present),
+                                 evaluated=sum(row["evaluated_at"] is not None for row in present)))
     ranked = []
     if settled:
         for i, model_id in enumerate(COMPARISON_MODELS):
@@ -158,6 +207,6 @@ def battery_report(conn, days, *, now=None):
             ))
         ranked.sort(key=lambda row: (row["missed_spread"], row["peak_miss"], row["mae"]))
     return dict(area="DK1", unit="EUR/MWh", window_hours=WINDOW_HOURS, model_ids=COMPARISON_MODELS,
-                scored_days=len(settled), ranking=ranked,
+                scored_days=len(settled), ranking=ranked, lead_day=lead_day, coverage=coverage,
                 days=[entry for entry in reversed(list(daily.values()))
-                      if entry["status"] != "scored" or entry in settled])
+                      if fixed is not None or entry["status"] != "scored" or entry in settled])

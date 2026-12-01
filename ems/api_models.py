@@ -105,10 +105,11 @@ class BatteryDecision(BaseModel):
 
 class BatteryDay(BaseModel):
     day: date
-    cycle_id: str
-    issued_at: datetime
+    cycle_id: str | None
+    issued_at: datetime | None
     hours: int
-    status: Literal["pending", "scored", "different_actuals"]
+    status: Literal["pending", "scored", "different_actuals", "missing_plans", "missing_cycle"]
+    missing_models: list[str]
     models: list[BatteryDecision]
 
 
@@ -121,7 +122,16 @@ class BatteryRank(BaseModel):
     peak_miss: float
 
 
+class BatteryCoverage(BaseModel):
+    model_id: str
+    expected: int
+    delivered: int
+    evaluated: int
+
+
 class BatteryResponse(BaseModel):
+    lead_day: int | None
+    coverage: list[BatteryCoverage]
     area: Literal["DK1"]
     unit: Literal["EUR/MWh"]
     window_hours: int

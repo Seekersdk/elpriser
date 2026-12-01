@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -53,10 +54,11 @@ def test_live_generation_archives_plans_in_each_run(db, cfg):
         assert not conn.scalar(select(func.count()).select_from(battery_plans).where(battery_plans.c.day == day))
 
 
-def test_scoring_and_api_compare_same_issue_cycle(db, cfg, monkeypatch):
+@pytest.mark.parametrize("newer_offset", [1, 3])
+def test_scoring_and_api_compare_same_issue_cycle(db, cfg, monkeypatch, newer_offset):
     day = date(2026, 10, 25)
     start, end = local_midnight(day), local_midnight(day + DAY)
-    issued = start - DAY
+    issued = start - DAY - HOUR
     monkeypatch.setattr("ems.api.utcnow", lambda: end + HOUR)
     actual = points_for(day, expensive_at=11)
     pending = []
@@ -67,7 +69,7 @@ def test_scoring_and_api_compare_same_issue_cycle(db, cfg, monkeypatch):
             for cycle in (("complete", "newer") if i == 0 else ("complete",)):
                 forecast_id = f"{cycle}:{i}"
                 conn.execute(runs.insert().values(id=forecast_id, cycle_id=cycle, area="DK1", model_version=model_id,
-                                                  created_at=issued + (HOUR if cycle == "newer" else HOUR * 0),
+                                                  created_at=issued + (newer_offset * HOUR if cycle == "newer" else HOUR * 0),
                                                   anchor=issued, start=start, end=end, resolution_minutes=60,
                                                   is_champion=False, inputs={}, summary={}))
                 forecast = points_for(day, expensive_at=11 if i == 1 else 9)
@@ -96,5 +98,25 @@ def test_scoring_and_api_compare_same_issue_cycle(db, cfg, monkeypatch):
     assert report["ranking"][1]["missed_spread"] == 80
     assert report["ranking"][1]["peak_miss"] == 80
     assert report["ranking"][1]["mae"] == 4 * 80 / 25
+    fixed = client.get("/api/v1/forecast/battery", params={"lead_day": 1}).json()
+    chosen = next(row for row in fixed["days"] if row["day"] == day.isoformat())
+    if newer_offset == 1:
+        assert chosen["cycle_id"] == "newer" and chosen["status"] == "missing_plans"
+        assert chosen["missing_models"] == list(COMPARISON_MODELS[1:])
+        assert fixed["scored_days"] == 0 and not fixed["ranking"]
+        assert fixed["coverage"][1]["delivered"] == 0
+    else:
+        assert chosen["cycle_id"] == "complete" and chosen["status"] == "scored"
+        assert fixed["ranking"] == report["ranking"]
+        assert fixed["coverage"][1]["delivered"] == 1
+    assert chosen["hours"] == 25
+    assert fixed["coverage"][0]["evaluated"] == fixed["coverage"][0]["delivered"] == 1
+    assert any(row["status"] == "missing_cycle" for row in fixed["days"])
+    assert fixed["coverage"][0]["expected"] == 2
+    for lead in (2, 3, 5, 7):
+        data = client.get("/api/v1/forecast/battery", params={"lead_day": lead}).json()
+        assert data["lead_day"] == lead
+        assert day.isoformat() not in [row["day"] for row in data["days"]]
+    assert client.get("/api/v1/forecast/battery", params={"lead_day": 4}).status_code == 422
     with db.connect() as conn:
         assert conn.scalar(select(func.count()).select_from(battery_scores)) == len(COMPARISON_MODELS) + 1

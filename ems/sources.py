@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from .db import digest, insert_once
 from .schema import prices, signals
-from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, local_midnight, utc, utcnow
+from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
 
 log = logging.getLogger(__name__)
 TRANSITION = local_midnight(utc("2025-10-01T00:00Z").date())
@@ -23,6 +23,7 @@ WEATHER_FIELDS = {
     "precipitation": "mm", "shortwave_radiation": "W/m2",
 }
 WEATHER_AREAS = ("DK1", "DE_NORTH", "DE_RUHR")
+ARCHIVE_RELEASE_LAG = 8 * HOUR
 FORECAST_TYPES = {
     "Offshore Wind": "offshore_wind_mw", "Onshore Wind": "onshore_wind_mw",
     "Solar Power": "solar_mw", "Solar": "solar_mw", "Consumption": "load_mw",
@@ -263,7 +264,7 @@ def weather(http, cfg, *, run=None, start=None, end=None):
         "historical_reanalysis" if observation else fetched.isoformat()
     )
     # A run initialization is not its publication. Archived IFS uses an explicit conservative lag.
-    available = run + 8 * HOUR if run else fetched
+    available = run + ARCHIVE_RELEASE_LAG if run else fetched
     responses = raw if isinstance(raw, list) else [raw]
     if len(responses) != len(locations):
         raise SourceError("Open-Meteo: unexpected number of weather locations")
@@ -287,44 +288,63 @@ def weather(http, cfg, *, run=None, start=None, end=None):
     return result
 
 
+def missing_weather_hours(conn, cfg, run):
+    start = run + ARCHIVE_RELEASE_LAG
+    end = start + 7 * DAY
+    versions = {area: weather_version_prefix(cfg, coords) + run.isoformat()
+                for area, coords in weather_locations(cfg).items()}
+    missing = {(area, name, hour) for hour in hours_between(start, end)
+               for area in versions for name in WEATHER_FIELDS}
+    stored = select(signals.c.area, signals.c.name, signals.c.start, signals.c.source_version).where(
+        signals.c.source == "open-meteo", signals.c.kind == "forecast",
+        signals.c.issued_at == run, signals.c.availability_basis == "run_plus_8h",
+        signals.c.start >= start, signals.c.start < end, signals.c.value.is_not(None),
+        signals.c.name.in_(WEATHER_FIELDS), signals.c.area.in_(versions),
+        signals.c.source_version.in_(list(versions.values())),
+    )
+    for area, name, hour, version in conn.execute(stored):
+        if version == versions[area]:
+            missing.discard((area, name, utc(hour, assume_utc=True)))
+    return missing
+
+
 def backfill_weather(engine, cfg, start, end, step_days):
+    start, end = utc(start), utc(end)
     if start >= end or not 1 <= step_days <= 14:
         raise ValueError("Use start < end and a step between 1 and 14 days")
-    if end > utcnow() or start.minute or start.second or start.hour not in (0, 6, 12, 18):
+    if end > utcnow() or start != floor_hour(start) or start.hour not in (0, 6, 12, 18):
         raise ValueError("Use a historical range starting on a UTC run hour (00, 06, 12, 18)")
-    prefixes = {area: weather_version_prefix(cfg, coords) for area, coords in weather_locations(cfg).items()}
-    coverage = defaultdict(set)
-    with engine.connect() as conn:
-        archived = conn.execute(select(signals.c.issued_at, signals.c.area, signals.c.source_version).where(
-            signals.c.source == "open-meteo", signals.c.availability_basis == "run_plus_8h",
-            signals.c.name == "temperature_2m", signals.c.value.is_not(None),
-            signals.c.issued_at >= start, signals.c.issued_at < end,
-        ).distinct())
-        for issued, area, version in archived:
-            if area in prefixes and version and version.startswith(prefixes[area]):
-                coverage[utc(issued, assume_utc=True)].add(area)
-    existing = {issued for issued, areas in coverage.items() if areas == set(prefixes)}
-    imported, skipped, errors = 0, 0, []
+    imported, skipped, incomplete, errors = 0, 0, 0, []
     run = start
     with HTTP() as http:
         while run < end:
-            if run in existing:
+            with engine.connect() as conn:
+                missing = missing_weather_hours(conn, cfg, run)
+            if not missing:
                 skipped += 1
             else:
                 try:
                     rows = weather(http, cfg, run=run)
-                    if {row["area"] for row in rows if row["name"] == "temperature_2m" and row["value"] is not None} != set(prefixes):
-                        raise SourceError("Archived run has no usable weather for one or more locations")
-                    persist_signals(engine, rows)
-                    imported += 1
+                    usable = [row for row in rows if row["value"] is not None]
+                    persist_signals(engine, usable)
+                    missing.difference_update((row["area"], row["name"], row["start"]) for row in usable)
+                    if missing:
+                        incomplete += 1
+                        counts = defaultdict(int)
+                        for area, name, _ in missing:
+                            counts[f"{area}/{name}"] += 1
+                        errors.append({"run": run, "message": "Incomplete seven-day weather forecast",
+                                       "missing_hours_by_field": dict(sorted(counts.items()))})
+                    else:
+                        imported += 1
                     sleep(1)
                 except SourceError as error:
                     errors.append({"run": run, "message": str(error)})
                     if "HTTP 429" in str(error):
                         break
             run += step_days * DAY
-    return {"state": "partial" if errors and imported else "error" if errors else "ok",
-            "runs_imported": imported, "runs_skipped": skipped, "errors": errors}
+    return {"state": ("partial" if incomplete or imported or skipped else "error") if errors else "ok",
+            "runs_imported": imported, "runs_skipped": skipped, "runs_incomplete": incomplete, "errors": errors}
 
 
 def grid_forecasts(http, cfg, start, end):

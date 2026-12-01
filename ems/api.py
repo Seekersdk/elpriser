@@ -304,14 +304,17 @@ def create_app(config=None, engine=None):
             return accuracy(conn, days, model, lead_day)
 
     @app.get("/api/v1/forecast/battery", dependencies=auth, response_model=BatteryResponse)
-    def forecast_battery(days: Annotated[int, Query(ge=1, le=30)] = 7):
+    def forecast_battery(days: Annotated[int, Query(ge=1, le=30)] = 7,
+                         lead_day: Annotated[int | None, Query(description="24-hour periods before Copenhagen delivery midnight, ±3 hours")] = None):
         """Compare simulated plans from one common, entirely predicted issue cycle per DK1 delivery day.
 
         Spreads and whole-day MAE use EUR/MWh. The ranking uses matched days only, averaging across days.
         Discharge follows charge within the same local day. The simulation assumes lossless spot arbitrage.
         """
+        if lead_day is not None and lead_day not in LEAD_DAYS:
+            raise HTTPException(422, "lead_day must be 1, 2, 3, 5 or 7")
         with db.connect() as conn:
-            return jsonable({**battery_report(conn, days, now=utcnow()), "eur_dkk": cfg.eur_dkk})
+            return jsonable({**battery_report(conn, days, now=utcnow(), lead_day=lead_day), "eur_dkk": cfg.eur_dkk})
 
     @app.get("/api/v1/market/intelligence", dependencies=auth, response_model=IntelligenceResponse)
     def intelligence(limit: Annotated[int, Query(ge=1, le=90)] = 15):

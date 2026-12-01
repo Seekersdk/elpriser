@@ -639,16 +639,43 @@ async function forecastView() {
   return [heading(routeNames.prognose, updateMeta(run)), controls, graphWrap, dailyPanel(run), probabilities, detail];
 }
 
-function batteryComparison(report) {
-  const section = panel("Batterisammenligning · DK1", meta(
-    "Hver model vælger to timer til opladning og derefter to timer til afladning, hvis den forventer et positivt spænd. " +
-    "Sammenligningen bruger sidste fælles kørsel, hvor hele døgnet var prognose. Spotværdi før tariffer og batteritab."
-  ));
+function batteryComparison(initial) {
+  const section = panel("Batterisammenligning · DK1");
+  const horizon = selectControl("Batteriplanens horisont", [["", "Sidste fælles prognose"],
+    ...[1, 2, 3, 5, 7].map(n => [String(n), n + " døgn før levering"])]);
+  const filters = el("div", null, "filters");
+  filters.append(horizon.wrap);
+  const results = el("div");
+  results.append(batteryResult(initial));
+  section.append(filters, results);
+  let request = 0;
+  horizon.select.addEventListener("change", async () => {
+    const id = ++request;
+    results.replaceChildren(meta("Henter batteriplaner…"));
+    try {
+      const report = await api("forecast/battery", { days: 7, lead_day: horizon.select.value });
+      if (id === request) results.replaceChildren(batteryResult(report));
+    } catch (error) {
+      if (id === request) results.replaceChildren(el("p", error.message, "error"));
+    }
+  });
+  return section;
+}
+
+function batteryResult(report) {
+  const section = el("div");
   if (!report) {
     section.append(empty("Batterisammenligningen er endnu ikke tilgængelig."));
     return section;
   }
   const ore = value => value == null ? "—" : fmt(value * report.eur_dkk / 10);
+  section.append(meta("To timers opladning efterfulgt af to timers afladning. Spotværdi før tariffer og batteritab."));
+  if (report.lead_day) {
+    section.append(meta("Nærmeste kørsel til " + report.lead_day * 24 + " timer før dansk midnat ved leveringsdøgnets start. " +
+      "Vinduet er ±3 timer. Dækning og rangering omfatter leveringsdøgn til og med i dag siden arkivstart, inden for de seneste syv dage."));
+    section.append(table(["Model", "Forventede døgn", "Med plan", "Mangler plan", "Evalueret"],
+      report.coverage.map(row => [modelName(row.model_id), row.expected, row.delivered, row.expected - row.delivered, row.evaluated])));
+  } else section.append(meta("Sidste fælles kørsel, hvor hele døgnet var prognose."));
   section.append(meta(report.scored_days + " evaluerede døgn med fælles prisgrundlag. Alle tal i øre/kWh."));
   if (report.ranking.length) {
     section.append(table(["Model", "Spotspænd", "Tab mod bedste valg", "Fejl over hele døgnet (MAE)", "Tab ved valg af pristop"],
@@ -656,7 +683,8 @@ function batteryComparison(report) {
         ore(row.mae), ore(row.peak_miss)])));
   }
   if (!report.days.length) {
-    section.append(empty("Afventer et helt DK1-døgn med prognoser fra alle seks modeller."));
+    section.append(empty(report.lead_day ? "Afventer første afsluttede udstedelsesvindue for denne horisont." :
+      "Afventer et helt DK1-døgn med prognoser fra alle seks modeller."));
     return section;
   }
   const initial = report.days.find(row => row.status === "scored") || report.days[report.days.length - 1];
@@ -675,8 +703,11 @@ function batteryComparison(report) {
       pending: "Afventer et komplet sæt matchede spotpriser",
       scored: "Evalueret med officielle spotpriser",
       different_actuals: "Forskellige officielle prisrevisioner. Døgnet indgår ikke i rangeringen",
+      missing_plans: "Mangler plan fra " + (row.missing_models || []).map(modelName).join(", "),
+      missing_cycle: "Ingen prognosekørsel i udstedelsesvinduet",
     }[row.status];
-    detail.replaceChildren(meta("Fælles kørsel " + when(row.issued_at) + " · " + status),
+    detail.replaceChildren(meta((row.issued_at ? "Kørsel " + when(row.issued_at) + " · " : "") + status));
+    if (row.models.length) detail.append(
       table(["Model", "Opladning", "Afladning", "Forventet pristop", "Forventet spænd", "Målt spænd",
         "Bedst muligt", "Døgnets MAE"], row.models.map(pick => [
         modelName(pick.model_id), interval(pick.charge), interval(pick.discharge), interval(pick.peak),
