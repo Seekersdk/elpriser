@@ -18,6 +18,7 @@ x-app: &app
     MODEL_THREADS: ${MODEL_THREADS:-2}
     AUTO_TRAIN: ${AUTO_TRAIN:-true}
     RESTLOAD_ENABLED: ${RESTLOAD_ENABLED:-true}
+    SPIKE_FEED_URL: ${SPIKE_FEED_URL-https://192.168.20.50:8769/v1/records}
     TRAINING_PRICE_PROXY: ${TRAINING_PRICE_PROXY:-true}
     PRICE_POLL_MINUTES: ${PRICE_POLL_MINUTES:-30}
     EDS_URL: ${EDS_URL:-https://api.energidataservice.dk/dataset}

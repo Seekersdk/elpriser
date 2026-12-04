@@ -1,0 +1,9 @@
+[Unit]
+Description=Archive daily DK1 price spike warnings and score completed deliveries
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/ems-dk1-lab/chronos-annual
+ExecStart=/srv/ems-dk1-lab/.venv/bin/python -m scripts.live_spike_pair
+NoNewPrivileges=true
+PrivateTmp=true

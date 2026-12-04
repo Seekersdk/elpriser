@@ -579,9 +579,51 @@ function describeJob(job) {
   return detail.message || detail.reason || (detail.error_type ? detail.error_type + " " + (detail.trace || []).join(" → ") : null);
 }
 
+function spikePanel(rows) {
+  const title = "DK1 · Prishop og afladetimer";
+  if (!rows?.length) return panel(title, empty(rows ? "Afventer første arkiverede varsel." : "Varselarkivet kunne ikke hentes."));
+  const latest = rows[0], d = latest.decision;
+  const flag = v => v == null ? "Mangler input" : v ? "Varsel" : "Intet varsel";
+  const score = v => v == null ? "—" : v.toLocaleString("da-DK", { maximumFractionDigits: 4 });
+  const windowTime = w => w.start ? axisHour.format(new Date(w.start)) + "–" + axisHour.format(new Date(w.end)) : "Mangler plan";
+  const ruleLabels = { original: "Oprindeligt varsel", wind_rest: "Vind og restlast" };
+  const names = { "chronos-weather": "Chronos · Vejr", "chronos-de-restload": "Chronos · Tysk restlast" };
+  const windowsTable = row => table(["Batterimodel", "Afladning, dansk tid", "Forventet øre/kWh", "Officiel øre/kWh"],
+    row.decision.windows.map(w => [names[w.model] || w.model, windowTime(w), fmt(w.expected_ore_kwh),
+      row.outcome ? fmt(row.outcome.actual_windows[w.model]) : "Afventer"]));
+  const result = panel(title, el("h3", day(latest.day)),
+    meta("Prognosegrundlag " + when(d.forecast_created_at) + " · Varsler gemt " + when(latest.created_at)),
+    table(["Prishop to døgn frem", "Beslutning"], Object.entries(ruleLabels).map(([k, label]) => [label, flag(d[k])])),
+    meta("Modelscore " + score(d.score) + " · Alarmgrænse " + score(d.threshold) + ". Scoren er ukalibreret."),
+    meta("Forventet fald i DK1-aftenvind: " + fmt(d.wind_fall_ms) + " m/s · Ændring i tysk aftenrestlast: " + fmt(d.rest_change_gw) + " GW."),
+    el("h3", "Forventede dyre afladetimer"), windowsTable(latest),
+    meta("Vinduerne viser to sammenhængende timer efter opladning. Priserne er gennemsnitlig spotpris før tariffer og moms."));
+  if (d.missing_filter) result.append(meta("Der mangler input til vind- og restlastfilteret. Det følger det oprindelige varsel."));
+  if (Date.now() - Date.parse(latest.created_at) > 36 * 3600000) result.prepend(empty("Seneste udstedelse er over 36 timer gammel."));
+  const compare = rows.filter(r => r.outcome && Object.keys(ruleLabels).every(k => r.decision[k] != null));
+  result.append(el("h3", "Sammenligning på officielle priser"),
+    meta("Et prishop kræver en timetop på mindst 300 øre/kWh og mindst 100 øre/kWh over forrige døgns top."));
+  if (compare.length) result.append(table(["Regel", "Fangede hop", "Falske alarmer", "Oversete hop", "Korrekt intet varsel"],
+    Object.entries(ruleLabels).map(([k,label]) => {
+      const count = (alarm, event) => compare.filter(r => r.decision[k] === alarm && r.outcome.event === event).length;
+      return [label, count(true,true), count(true,false), count(false,true), count(false,false)];
+    })), meta("Sammenlignet på " + compare.length + " fælles døgn ud af de seneste " + rows.length + " udstedelser."));
+  else result.append(meta("Afventer første fælles døgn med officielle priser og begge beslutninger."));
+  const archive = el("details");
+  archive.append(el("summary", "Tidligere varsler og valgte timer (" + rows.length + ")"),
+    table(["Levering", "Oprindeligt", "Vind og restlast", "Faktisk prishop", "Timetop øre/kWh", "Afladevinduer"], rows.map(r => {
+      const details = el("details");
+      details.append(el("summary", "Vis timer"), windowsTable(r));
+      return [day(r.day), flag(r.decision.original), flag(r.decision.wind_rest),
+        r.outcome ? (r.outcome.event ? "Ja" : "Nej") : "Afventer", fmt(r.outcome?.peak_ore_kwh), details];
+    })));
+  result.append(archive);
+  return result;
+}
 async function overview() {
-  const [run, prices, status] = await Promise.all([
+  const [run, prices, status, spikeRows] = await Promise.all([
     api("forecast", {}, true), api("prices/actual"), api("health"),
+    api("spike-warnings", { limit: 90 }).catch(() => null),
   ]);
   const curves = run ? await api("forecast/series", { forecast_id: run.id }, true).catch(() => null) : null;
   const graph = chartPanel(run, { overviewModels: curves?.series.filter(row => row.model_id !== run.model_id) || [] });
@@ -601,7 +643,7 @@ async function overview() {
   const dataPanel = panel("Dataopdatering", sources.length ? table(["Kilde / job", "Status", "Seneste succes"], sources.map(j => [
     j.job, stateName(j.state), when(j.last_success),
   ])) : empty("Workerens første datajob er endnu ikke registreret."));
-  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, graph, windowGrid, dataPanel];
+  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, graph, spikePanel(spikeRows), windowGrid, dataPanel];
 }
 async function forecastView() {
   const [run, models] = await Promise.all([api("forecast", {}, true), api("models")]);

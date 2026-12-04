@@ -16,6 +16,7 @@ from .sources import (HTTP, backfill_weather, entsoe_load, gas_storage, german_g
                       grid_forecasts, grid_settlement, import_prices, licensed_indicators, persist_signals,
                       reservoirs, weather)
 from .timebase import COPENHAGEN, DAY, HOUR, floor_hour, hours_between, local_midnight, utc, utcnow
+from .spike_archive import sync as sync_spike_archive
 from .training import train
 
 log = logging.getLogger(__name__)
@@ -263,6 +264,9 @@ def serve_worker(engine, cfg):
             set_state(conn, "worker_heartbeat", {"now": utcnow()})
 
     scheduler.add_job(heartbeat, "interval", minutes=1, id="heartbeat", next_run_time=now)
+    if cfg.spike_feed_url:
+        scheduler.add_job(lambda: attempt(engine, "spike-archive", lambda: sync_spike_archive(engine, cfg.spike_feed_url)),
+                          "interval", minutes=5, id="spike_archive", next_run_time=now)
     scheduler.add_job(lambda: cycle(engine, cfg, startup=True), id="startup", next_run_time=now)
     scheduler.add_job(lambda: cycle(engine, cfg), "interval", minutes=cfg.price_poll_minutes, id="prices_forecast")
     scheduler.add_job(lambda: weather_job(engine, cfg), "interval", hours=3, id="weather")

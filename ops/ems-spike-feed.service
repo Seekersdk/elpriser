@@ -1,0 +1,16 @@
+[Unit]
+Description=Private read-only DK1 spike archive for Coolify
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/srv/ems-dk1-lab/chronos-annual
+Environment=SPIKE_LISTEN=192.168.20.50
+Environment=SPIKE_READERS=192.168.35.10,192.168.20.50
+ExecStart=/srv/ems-dk1-lab/.venv/bin/python -m scripts.serve_spike_feed
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

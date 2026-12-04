@@ -1,7 +1,7 @@
 """Initial market, model and forecast ledgers."""
 
 from alembic import op
-from ems.schema import battery_plans, battery_scores, metadata
+from ems.schema import battery_plans, battery_scores, metadata, spike_records
 
 revision = "0001"
 down_revision = None
@@ -11,7 +11,7 @@ depends_on = None
 
 def upgrade():
     connection = op.get_bind()
-    initial_tables = [table for table in metadata.sorted_tables if table not in (battery_plans, battery_scores)]
+    initial_tables = [t for t in metadata.sorted_tables if t not in (battery_plans, battery_scores, spike_records)]
     metadata.create_all(connection, tables=initial_tables, checkfirst=False)
     if connection.dialect.name == "postgresql":
         op.execute("""

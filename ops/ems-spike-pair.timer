@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a new daily GPU forecast and official prices
+[Timer]
+OnCalendar=*-*-* 13..23:10,40:00 Europe/Copenhagen
+Persistent=true
+[Install]
+WantedBy=timers.target

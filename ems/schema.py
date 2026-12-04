@@ -8,6 +8,14 @@ metadata = MetaData()
 json_type = JSON().with_variant(JSONB(), "postgresql")
 timestamp = DateTime(timezone=True)
 
+spike_records = Table(
+    "spike_record", metadata,
+    Column("seq", Integer, primary_key=True, autoincrement=False),
+    Column("day", Date, nullable=False), Column("kind", String(8), nullable=False),
+    Column("recorded_at", timestamp, nullable=False), Column("payload", json_type, nullable=False),
+    UniqueConstraint("day", "kind"), CheckConstraint("kind IN ('issue', 'score')"),
+)
+
 
 def id_column():
     return Column("id", Integer, Identity(), primary_key=True)

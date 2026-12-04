@@ -15,6 +15,7 @@ from .api_models import (
     HealthResponse, HistoryResponse, IndicatorsResponse, IntelligenceResponse, ModelsResponse,
 )
 from .battery import battery_report
+from .spike_archive import ArchiveDay, history as spike_history
 from .config import settings
 from .db import engine_for, jsonable
 from .evaluate import LEAD_DAYS, accuracy
@@ -315,6 +316,12 @@ def create_app(config=None, engine=None):
             raise HTTPException(422, "lead_day must be 1, 2, 3, 5 or 7")
         with db.connect() as conn:
             return jsonable({**battery_report(conn, days, now=utcnow(), lead_day=lead_day), "eur_dkk": cfg.eur_dkk})
+
+    @app.get("/api/v1/spike-warnings", dependencies=auth, response_model=list[ArchiveDay])
+    def spike_warnings(limit: Annotated[int, Query(ge=1, le=365)] = 60):
+        """DK1 D−2 live decisions, two-hour sale windows and subsequent official outcomes in øre/kWh."""
+        with db.connect() as conn:
+            return spike_history(conn, limit)
 
     @app.get("/api/v1/market/intelligence", dependencies=auth, response_model=IntelligenceResponse)
     def intelligence(limit: Annotated[int, Query(ge=1, le=90)] = 15):
