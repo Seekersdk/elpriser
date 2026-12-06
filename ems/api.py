@@ -16,6 +16,7 @@ from .api_models import (
 )
 from .battery import battery_report
 from .spike_archive import ArchiveDay, history as spike_history
+from .p90_dashboard import Dashboard as P90Dashboard, fetch_dashboard
 from .config import settings
 from .db import engine_for, jsonable
 from .evaluate import LEAD_DAYS, accuracy
@@ -316,6 +317,11 @@ def create_app(config=None, engine=None):
             raise HTTPException(422, "lead_day must be 1, 2, 3, 5 or 7")
         with db.connect() as conn:
             return jsonable({**battery_report(conn, days, now=utcnow(), lead_day=lead_day), "eur_dkk": cfg.eur_dkk})
+
+    @app.get("/api/v1/p90-comparison", dependencies=auth, response_model=P90Dashboard)
+    def p90_comparison():
+        """DK1 D-2 upper bounds in øre/kWh for the latest 30 deliveries and totals for all scored deliveries."""
+        return fetch_dashboard(cfg.spike_feed_url)
 
     @app.get("/api/v1/spike-warnings", dependencies=auth, response_model=list[ArchiveDay])
     def spike_warnings(limit: Annotated[int, Query(ge=1, le=365)] = 60):

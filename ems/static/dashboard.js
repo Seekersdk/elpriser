@@ -620,10 +620,82 @@ function spikePanel(rows) {
   result.append(archive);
   return result;
 }
+function p90Panel(report) {
+  const title = "Øvre prisgrænser og afladetimer";
+  if (!report) return panel(title, empty("Forbindelsen til P90-arkivet er utilgængelig."));
+  if (!report.days.length) return panel(title, empty("Afventer første liveprognose."));
+  const models = [["chronos-weather", "Chronos · Vejr"], ["chronos-de-restload", "Chronos · Tysk restlast"]];
+  const bounds = [["raw", "Oprindelig"], ["recalibrated", "Genkalibreret"]];
+  const timeRange = (start, width) => {
+    const t = Date.parse(start);
+    return axisHour.format(t) + "–" + axisHour.format(t + width * 3600000);
+  };
+  const alarm = v => fmt(v) + (v >= report.threshold_ore_kwh ? " · varsel" : "");
+  const dates = selectControl("Leveringsdøgn", report.days.map(d => [d.day, day(d.day)]), report.days[0].day);
+  const controls = el("div", null, "filters");
+  controls.append(dates.wrap);
+  const delivery = el("div");
+  function drawDay() {
+    const d = report.days.find(row => row.day === dates.select.value);
+    const actual = v => d.scored ? fmt(v) : "Afventer";
+    const rows = [], windows = [], all = [];
+    for (const [id, label] of models) {
+      const m = d.models[id];
+      windows.push([label, m.discharge_start ? timeRange(m.discharge_start, 2) : "Ingen afladning",
+        m.window_mean ? alarm(m.window_mean.raw) : "—", m.window_mean ? alarm(m.window_mean.recalibrated) : "—",
+        m.discharge_start ? actual(m.actual_window) : "—"]);
+      for (const h of m.hours) {
+        const row = [label, timeRange(h.start, 1), alarm(h.raw), alarm(h.recalibrated), actual(h.actual)];
+        all.push([...row, h.discharge ? "Ja" : "—"]);
+        if (h.discharge) rows.push(row);
+      }
+      if (!m.discharge_start) rows.push([label, "Ingen afladning", "—", "—", "—"]);
+    }
+    const labels = ["Model", "Dansk tid", "Oprindelig P90", "Genkalibreret P90", "Officiel pris"];
+    const selected = el("details");
+    selected.append(el("summary", "Prisgrænser time for time under afladning"), table(labels, rows));
+    const more = el("details");
+    more.append(el("summary", "Vis alle timer og begge prisgrænser"), table([...labels, "Valgt til afladning"], all));
+    delivery.replaceChildren(meta("Registreret " + when(d.issued_at) + " · Spotpris i øre/kWh · " +
+      (d.scored ? "Evalueret med officielle priser" : "Afventer officielle priser")),
+      table(["Model", "Valgt afladevindue", "Oprindelig P90, snit", "Genkalibreret P90, snit", "Officielt snit"], windows), selected, more);
+  }
+  dates.select.addEventListener("change", drawDay);
+  drawDay();
+  const result = panel(title, meta("Liveprognoser to døgn frem. Begge grænser vurderes på modellens samme batteriplan. " +
+    "Varsel ved mindst " + fmt(report.threshold_ore_kwh) + " øre/kWh."), controls, delivery,
+    el("h3", "Hvor ofte ramte varslerne?"),
+    meta(report.scored + " evaluerede døgn · " + (report.issued - report.scored) + " afventer officielle priser."));
+  if (!report.scored) {
+    result.append(empty("Træffere og falske alarmer vises, når den første udstedelse har fået officielle priser."));
+    return result;
+  }
+  const scope = selectControl("Sammenlign", [["discharge_hours", "Valgte afladetimer"], ["window", "Totimersvinduer (gennemsnit)"],
+    ["hourly", "Alle timer"]], "discharge_hours");
+  const filters = el("div", null, "filters");
+  filters.append(scope.wrap);
+  const scores = el("div");
+  function drawScores() {
+    const rows = [];
+    for (const [id, label] of models) for (const [k, name] of bounds) {
+      const c = report.totals[id][scope.select.value][k];
+      const alarms = c.hits + c.false_alarms;
+      rows.push([label, name, c.expensive ? c.hits + " af " + c.expensive : "Ingen dyre", c.misses, c.false_alarms,
+        alarms ? pct(c.false_alarms / alarms) + " (" + c.false_alarms + " af " + alarms + ")" : "Ingen varsler"]);
+    }
+    scores.replaceChildren(table(["Model", "Prisgrænse", "Fanget af de dyre", "Overset", "Falske alarmer", "Falske blandt varsler"], rows));
+  }
+  scope.select.addEventListener("change", drawScores);
+  drawScores();
+  result.append(filters, scores, meta("En falsk alarm betyder, at grænsen varslede dyrt, og den officielle pris endte under tærsklen."));
+  return result;
+}
+
 async function overview() {
-  const [run, prices, status, spikeRows] = await Promise.all([
+  const [run, prices, status, spikeRows, p90] = await Promise.all([
     api("forecast", {}, true), api("prices/actual"), api("health"),
     api("spike-warnings", { limit: 90 }).catch(() => null),
+    api("p90-comparison").catch(() => null),
   ]);
   const curves = run ? await api("forecast/series", { forecast_id: run.id }, true).catch(() => null) : null;
   const graph = chartPanel(run, { overviewModels: curves?.series.filter(row => row.model_id !== run.model_id) || [] });
@@ -643,7 +715,7 @@ async function overview() {
   const dataPanel = panel("Dataopdatering", sources.length ? table(["Kilde / job", "Status", "Seneste succes"], sources.map(j => [
     j.job, stateName(j.state), when(j.last_success),
   ])) : empty("Workerens første datajob er endnu ikke registreret."));
-  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, graph, spikePanel(spikeRows), windowGrid, dataPanel];
+  return [heading(routeNames.oversigt, updateMeta(run), status.worker), kpis, graph, p90Panel(p90), spikePanel(spikeRows), windowGrid, dataPanel];
 }
 async function forecastView() {
   const [run, models] = await Promise.all([api("forecast", {}, true), api("models")]);

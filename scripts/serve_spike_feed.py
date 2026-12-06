@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import ssl
 from urllib.parse import urlsplit, parse_qs
+from scripts.p90_dashboard import snapshot
 
 ROOT = Path("live-chronos/spike-pair")
 
@@ -17,6 +18,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         url = urlsplit(self.path)
+        if url.path == "/v1/p90-dashboard":
+            try:
+                body = json.dumps(snapshot(), allow_nan=False).encode()
+            except (OSError, ValueError, KeyError, IndexError):
+                self.send_error(503, "P90 archive unavailable")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if url.path != "/v1/records":
             self.send_error(404)
             return

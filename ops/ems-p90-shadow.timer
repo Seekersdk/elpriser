@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for newly issued daily D-2 curves and published DK1 prices
+
+[Timer]
+OnCalendar=*-*-* *:02,12,22,32,42,52:00 Europe/Copenhagen
+Persistent=true
+AccuracySec=15s
+Unit=ems-p90-shadow.service
+
+[Install]
+WantedBy=timers.target
+

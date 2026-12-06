@@ -1,0 +1,18 @@
+[Unit]
+Description=Archive paired DK1 D-2 upper bounds and score the fixed discharge windows
+After=local-fs.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/ems-dk1-lab/chronos-annual
+ExecStart=/srv/ems-dk1-lab/.venv/bin/python -B -u -m scripts.live_p90_shadow tick
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=2
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/ems-dk1-lab/chronos-annual/live-chronos/p90-shadow-v1
+UMask=0077
+
